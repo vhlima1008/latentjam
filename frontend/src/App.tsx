@@ -1072,11 +1072,13 @@ function QueuePanel() {
         >{player.queue.map((entry, index) => <div className="queue-item" role="listitem" key={entry.track.id + ":" + index}>
           <IconTooltipButton className="queue-cover-button" label={"Tocar " + entry.track.title} onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><Artwork track={entry.track} mode="track" alt="" size={48} /></IconTooltipButton>
           <button className="queue-track-copy" onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><strong>{entry.track.title}</strong><span>{entry.track.artist || "Artista desconhecido"}</span></button>
-          {entry.smartSourced && <span className="smart-status">SMART</span>}
-          <div className="queue-item-actions">
-            <IconTooltipButton label="Mover para cima" disabled={index === 0} onClick={() => player.moveQueueItem(index, -1)}><ArrowUpIcon size={16} aria-hidden="true" /></IconTooltipButton>
-            <IconTooltipButton label="Mover para baixo" disabled={index === player.queue.length - 1} onClick={() => player.moveQueueItem(index, 1)}><ArrowDownIcon size={16} aria-hidden="true" /></IconTooltipButton>
-            <IconTooltipButton label="Remover da fila" onClick={() => player.removeFromQueue(index)}><XIcon size={16} aria-hidden="true" /></IconTooltipButton>
+          <div className="queue-item-controls">
+            {entry.smartSourced && <span className="smart-status">SMART</span>}
+            <div className="queue-item-actions">
+              <IconTooltipButton label="Mover para cima" disabled={index === 0} onClick={() => player.moveQueueItem(index, -1)}><ArrowUpIcon size={16} aria-hidden="true" /></IconTooltipButton>
+              <IconTooltipButton label="Mover para baixo" disabled={index === player.queue.length - 1} onClick={() => player.moveQueueItem(index, 1)}><ArrowDownIcon size={16} aria-hidden="true" /></IconTooltipButton>
+              <IconTooltipButton label="Remover da fila" onClick={() => player.removeFromQueue(index)}><XIcon size={16} aria-hidden="true" /></IconTooltipButton>
+            </div>
           </div>
         </div>)}</ScrollArea>
         {!player.queue.length && <EmptyState title="Sua fila está vazia" description="Reproduza uma faixa ou crie uma fila SMART para continuar ouvindo." icon={<AudioLinesIcon size={24} />} />}
@@ -1167,6 +1169,26 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
               <div className="expanded-track-heading"><div><h2 id="expanded-player-description">{player.current.track.title}</h2><p>{player.current.track.artist || "Artista desconhecido"}{player.current.track.album ? ` · ${player.current.track.album}` : ""}</p></div><IconTooltipButton label={favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"} className={"icon-button" + (favorite ? " is-on" : "")} aria-pressed={favorite} disabled={favoriteBusy} onClick={() => void toggleFavorite()}><HeartIcon size={22} aria-hidden="true" /></IconTooltipButton></div>
               <div className="expanded-seek"><Slider value={player.time} max={Math.max(duration, 1)} step={0.25} ariaLabel="Posição da faixa" onValueChange={player.seek} /><div><span>{formatTime(player.time)}</span><span>{duration ? formatTime(duration) : "—:—"}</span></div></div>
               {controls}
+              <section className="expanded-inline-queue" aria-labelledby="expanded-inline-queue-title">
+                <header className="expanded-inline-queue-header">
+                  <h3 id="expanded-inline-queue-title">A seguir</h3>
+                  <span>{player.queue.length} {player.queue.length === 1 ? "faixa" : "faixas"}</span>
+                </header>
+                {player.queue.length ? <div className="expanded-inline-queue-list" role="list" aria-label="Próximas faixas">
+                  {player.queue.map((entry, index) => <div className="queue-item" role="listitem" key={entry.track.id + ":" + index}>
+                    <IconTooltipButton className="queue-cover-button" label={"Tocar " + entry.track.title} onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><Artwork track={entry.track} mode="track" alt="" size={48} /></IconTooltipButton>
+                    <button className="queue-track-copy" onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><strong>{entry.track.title}</strong><span>{entry.track.artist || "Artista desconhecido"}</span></button>
+                    <div className="queue-item-controls">
+                      {entry.smartSourced && <span className="smart-status">SMART</span>}
+                      <div className="queue-item-actions">
+                        <IconTooltipButton label="Mover para cima" disabled={index === 0} onClick={() => player.moveQueueItem(index, -1)}><ArrowUpIcon size={16} aria-hidden="true" /></IconTooltipButton>
+                        <IconTooltipButton label="Mover para baixo" disabled={index === player.queue.length - 1} onClick={() => player.moveQueueItem(index, 1)}><ArrowDownIcon size={16} aria-hidden="true" /></IconTooltipButton>
+                        <IconTooltipButton label="Remover da fila" onClick={() => player.removeFromQueue(index)}><XIcon size={16} aria-hidden="true" /></IconTooltipButton>
+                      </div>
+                    </div>
+                  </div>)}
+                </div> : <p className="expanded-inline-queue-empty">A fila está vazia.</p>}
+              </section>
             </> : <EmptyState title="Escolha uma música" description="O player mantém a reprodução ao navegar pela biblioteca." icon={<AudioLinesIcon size={28} />} action={<Button onClick={() => { setExpanded(false); navigate("tracks"); }}>Explorar músicas</Button>} />}
           </div>
         </ScrollArea>
