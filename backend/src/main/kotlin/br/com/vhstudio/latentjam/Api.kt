@@ -9,6 +9,7 @@ import br.com.vhstudio.latentjam.music.IndexJobDto
 import br.com.vhstudio.latentjam.music.PlaylistRequest
 import br.com.vhstudio.latentjam.music.PlaylistUpdateRequest
 import br.com.vhstudio.latentjam.music.PreferencesRequest
+import br.com.vhstudio.latentjam.music.TrackRecord
 import br.com.vhstudio.latentjam.music.TrackDto
 import br.com.vhstudio.latentjam.metadata.MetadataScanRequest
 import br.com.vhstudio.latentjam.metadata.MetadataRefreshRequest
@@ -124,7 +125,7 @@ internal fun Route.latentJamRoutes(services: AppServices) {
                 call.request.queryParameters["offset"]?.toIntOrNull() ?: 0,
             )
             val favorites = services.userMusic.favorites(user.userId)
-            call.respond(tracks.map { it.dto(it.id in favorites) })
+            call.respond(services.trackDtos(tracks, favorites))
         }
         get("/library/artists") {
             call.authenticated(services)
@@ -144,14 +145,14 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             val user = call.authenticated(services)
             val name = call.parameters["name"] ?: throw AuthException(400, "Artist name is required")
             val favorites = services.userMusic.favorites(user.userId)
-            call.respond(services.catalog.tracksForArtist(name).map { it.dto(it.id in favorites) })
+            call.respond(services.trackDtos(services.catalog.tracksForArtist(name), favorites))
         }
         get("/library/albums/{name}") {
             val user = call.authenticated(services)
             val name = call.parameters["name"] ?: throw AuthException(400, "Album name is required")
             val artist = call.request.queryParameters["artist"]
             val favorites = services.userMusic.favorites(user.userId)
-            call.respond(services.catalog.tracksForAlbum(name, artist).map { it.dto(it.id in favorites) })
+            call.respond(services.trackDtos(services.catalog.tracksForAlbum(name, artist), favorites))
         }
         get("/artists") {
             call.authenticated(services)
@@ -199,7 +200,16 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             call.authenticated(services)
             val artworkId = call.uuidParameter("id")
             val etag = call.request.header(HttpHeaders.IfNoneMatch)
-            val response = services.metadata.artworkBytes(artworkId) ?: throw AuthException(404, "Artwork not available")
+            val response = try {
+                services.metadata.artworkBytes(artworkId)
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                if (failure !is IOException) throw failure
+                call.response.headers.append(HttpHeaders.RetryAfter, "60")
+                call.response.headers.append(HttpHeaders.CacheControl, "private, max-age=30")
+                call.respond(HttpStatusCode.ServiceUnavailable, ApiError("Artwork temporarily unavailable"))
+                return@get
+            } ?: throw AuthException(404, "Artwork not available")
             val entityTag = "\"${response.etag}\""
             call.response.headers.append(HttpHeaders.ETag, entityTag)
             call.response.headers.append(HttpHeaders.CacheControl, if (response.storageAllowed) "private, max-age=86400" else "private, no-store")
@@ -209,7 +219,7 @@ internal fun Route.latentJamRoutes(services: AppServices) {
         get("/favorites") {
             val user = call.authenticated(services)
             val tracks = services.catalog.favorites(user.userId, call.request.queryParameters["limit"]?.toIntOrNull() ?: 500, call.request.queryParameters["offset"]?.toIntOrNull() ?: 0)
-            call.respond(tracks.map { it.dto(true) })
+            call.respond(services.trackDtos(tracks, tracks.mapTo(mutableSetOf()) { it.id }))
         }
         post("/tracks/{id}/favorite") {
             val user = call.memberMutation(services)
@@ -231,18 +241,18 @@ internal fun Route.latentJamRoutes(services: AppServices) {
         }
         get("/playlists") {
             val user = call.authenticated(services)
-            call.respond(services.userMusic.playlists(user.userId, services.catalog))
+            call.respond(services.playlistsWithArtwork(user.userId))
         }
         post("/playlists") {
             val user = call.memberMutation(services)
             val id = services.userMusic.createPlaylist(user.userId, call.receive<PlaylistRequest>(), services.catalog)
-            call.respond(HttpStatusCode.Created, services.userMusic.playlists(user.userId, services.catalog).first { it.id == id.toString() })
+            call.respond(HttpStatusCode.Created, services.playlistsWithArtwork(user.userId).first { it.id == id.toString() })
         }
         put("/playlists/{id}") {
             val user = call.memberMutation(services)
             val id = call.uuidParameter("id")
             services.userMusic.updatePlaylist(user.userId, id, call.receive<PlaylistUpdateRequest>(), services.catalog)
-            call.respond(services.userMusic.playlists(user.userId, services.catalog).first { it.id == id.toString() })
+            call.respond(services.playlistsWithArtwork(user.userId).first { it.id == id.toString() })
         }
         delete("/playlists/{id}") {
             val user = call.memberMutation(services)
@@ -267,7 +277,9 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             val favorites = services.userMusic.favorites(user.userId)
             val library = services.catalog.allAvailable().associateBy { it.id }
             val hits: List<ScoredTrack> = services.engine.audioNeighbours(TrackId(id), 40)
-            call.respond(hits.mapNotNull { hit -> library[hit.trackId.value]?.let { RecommendationDto(it.dto(it.id in favorites), hit.score) } })
+            val matched = hits.mapNotNull { hit -> library[hit.trackId.value]?.let { it to hit.score } }
+            val dtoById = services.trackDtos(matched.map { it.first }, favorites).associateBy { it.id }
+            call.respond(matched.mapNotNull { (track, score) -> dtoById[track.id]?.let { RecommendationDto(it, score) } })
         }
         post("/smart/queue") {
             val user = call.memberMutation(services)
@@ -294,7 +306,7 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             }
             val byId = available.associateBy { it.id }
             val favorites = services.userMusic.favorites(user.userId)
-            call.respond(ids.mapNotNull { byId[it.value]?.let { track -> track.dto(track.id in favorites) } })
+            call.respond(services.trackDtos(ids.mapNotNull { byId[it.value] }, favorites))
         }
 
         get("/tracks/{id}/audio") { streamAudio(call, services, transcode = false) }
@@ -409,6 +421,23 @@ internal fun Route.latentJamRoutes(services: AppServices) {
         serveFrontend(call, services.config.webRoot, segments.joinToString("/"))
     }
 }
+
+private fun AppServices.trackDtos(tracks: List<TrackRecord>, favorites: Set<String>): List<TrackDto> =
+    decorateTrackDtos(tracks.map { it.dto(it.id in favorites) })
+
+private fun AppServices.decorateTrackDtos(tracks: List<TrackDto>): List<TrackDto> {
+    val missingCovers = tracks.filter { it.coverUrl == null }.map { it.id }
+    if (missingCovers.isEmpty()) return tracks
+    val albumCovers = metadata.repository.coverArtworkUrls(missingCovers)
+    return tracks.map { track ->
+        if (track.coverUrl == null) track.copy(coverUrl = albumCovers[track.id]) else track
+    }
+}
+
+private fun AppServices.playlistsWithArtwork(userId: java.util.UUID) =
+    userMusic.playlists(userId, catalog).map { playlist ->
+        playlist.copy(tracks = decorateTrackDtos(playlist.tracks))
+    }
 
 private fun ApplicationCall.pageSize(): Int = request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 50
 private fun ApplicationCall.pageOffset(): Int = request.queryParameters["offset"]?.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0

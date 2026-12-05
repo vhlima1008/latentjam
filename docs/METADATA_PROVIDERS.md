@@ -100,8 +100,8 @@ METADATA_ACOUSTID_USER_KEY=
 METADATA_WORKER_CONCURRENCY=1
 METADATA_CACHE_PATH=/data/metadata/artwork
 METADATA_LANGUAGE=pt-BR
-METADATA_AUTO_ENRICH=false
+METADATA_AUTO_ENRICH=true
 METADATA_REQUEST_TIMEOUT_SECONDS=15
 ```
 
-Limites em runtime: worker concorrente 1–2; timeout HTTP 3–60 s; requests JSON máximo 2 MiB; imagem até 12 MiB antes de validação de formato/dimensões. O enriquecimento automático de todos os novos arquivos está desligado por padrão. Para uso familiar, deixe desligado e solicite lotes pelo Owner depois de revisar o comportamento e os termos do provedor.
+Limites em runtime: worker concorrente 1–2; timeout HTTP 3–60 s; requests JSON máximo 2 MiB; imagem até 12 MiB antes de validação de formato/dimensões. O scanner enfileira enriquecimento automático por padrão (`METADATA_AUTO_ENRICH=true`); defina `false` para exigir uma solicitação manual de scan pelo Owner.

@@ -99,7 +99,7 @@ internal data class TrackRecord(
         albumArtist = albumArtist,
     )
 
-    fun dto(favorite: Boolean = false): TrackDto = TrackDto(
+    fun dto(favorite: Boolean = false, artworkFallbackUrl: String? = null): TrackDto = TrackDto(
         id = id,
         title = title,
         artist = artist,
@@ -111,7 +111,7 @@ internal data class TrackRecord(
         discNumber = discNumber,
         durationMs = durationMs,
         mimeType = mimeType,
-        coverUrl = if (coverAvailable) "/api/tracks/$id/cover" else null,
+        coverUrl = if (coverAvailable) "/api/tracks/$id/cover" else artworkFallbackUrl,
         audioUrl = "/api/tracks/$id/audio",
         favorite = favorite,
         available = available,

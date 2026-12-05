@@ -242,7 +242,7 @@ internal class MetadataRepository(
             LEFT JOIN metadata_albums al ON al.primary_artist_id=a.id AND EXISTS (
                 SELECT 1 FROM metadata_album_tracks ax JOIN tracks at ON at.id=ax.track_id AND at.available WHERE ax.album_id=al.id
             )
-            LEFT JOIN LATERAL (SELECT * FROM metadata_artwork w WHERE w.entity_type = 'ARTIST' AND w.entity_id = a.id::text AND w.artwork_type IN ('PHOTO','BANNER','BACKGROUND') ORDER BY w.manual_lock DESC, w.is_primary DESC, w.fetched_at DESC LIMIT 1) artwork ON TRUE
+            LEFT JOIN LATERAL (SELECT * FROM metadata_artwork w WHERE w.entity_type = 'ARTIST' AND w.entity_id = a.id::text AND w.artwork_type = 'PHOTO' ORDER BY w.manual_lock DESC, w.is_primary DESC, w.fetched_at DESC LIMIT 1) artwork ON TRUE
             ${if (where.isEmpty()) "WHERE t.id IS NOT NULL" else "$where AND t.id IS NOT NULL"}
             GROUP BY a.id, artwork.id, artwork.artwork_type, artwork.provider, artwork.source_url, artwork.creator, artwork.attribution,
                 artwork.license, artwork.license_url, artwork.mime_type, artwork.width, artwork.height, artwork.storage_allowed, artwork.manual_lock
@@ -287,13 +287,13 @@ internal class MetadataRepository(
     fun album(id: UUID): AlbumDetailsDto? = dataSource.connection.use { connection ->
         val base = connection.prepareStatement("""SELECT a.*, ar.name AS artist_name,
             count(DISTINCT t.id)::int AS local_track_count, coalesce(sum(t.duration_ms), 0)::bigint AS local_duration_ms,
-            (SELECT t2.id FROM metadata_album_tracks ax JOIN tracks t2 ON t2.id=ax.track_id WHERE ax.album_id=a.id AND t2.available AND t2.cover_available ORDER BY ax.position LIMIT 1) AS cover_track_id
+            (SELECT t2.id FROM metadata_album_tracks ax JOIN tracks t2 ON t2.id=ax.track_id WHERE ax.album_id=a.id AND t2.available AND t2.cover_available ORDER BY ax.position, t2.id LIMIT 1) AS cover_track_id
             FROM metadata_albums a LEFT JOIN metadata_artists ar ON ar.id = a.primary_artist_id
             LEFT JOIN metadata_album_tracks at ON at.album_id = a.id LEFT JOIN tracks t ON t.id = at.track_id AND t.available
             WHERE a.id = ? AND EXISTS (SELECT 1 FROM metadata_album_tracks ax JOIN tracks tx ON tx.id=ax.track_id AND tx.available WHERE ax.album_id=a.id)
             GROUP BY a.id, ar.name""").use { it.setObject(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.albumDetailsBase() else null } } ?: return null
         val localTracks = connection.prepareStatement("""SELECT t.id FROM metadata_album_tracks at JOIN tracks t ON t.id = at.track_id
-            WHERE at.album_id = ? AND t.available ORDER BY at.medium_number NULLS FIRST, at.track_number NULLS LAST, at.position, lower(t.title)""").use {
+            WHERE at.album_id = ? AND t.available ORDER BY at.medium_number NULLS FIRST, at.track_number NULLS LAST, at.position, lower(t.title), t.id""").use {
             it.setObject(1, id); it.executeQuery().use { rows -> buildList { while (rows.next()) trackDetails(connection, rows.getString(1))?.let(::add) } }
         }
         val selectedArtwork = artwork(connection, "ALBUM", id.toString(), "COVER")
@@ -312,12 +312,54 @@ internal class MetadataRepository(
 
     fun track(id: String): TrackDetailsDto? = dataSource.connection.use { trackDetails(it, id) }
 
+    /** Resolve missing file covers to artwork for the album linked to those local tracks in one query. */
+    fun coverArtworkUrls(trackIds: Collection<String>): Map<String, String> {
+        val ids = trackIds.asSequence().filter { it.matches(Regex("[a-fA-F0-9]{64}")) }.distinct().toList()
+        if (ids.isEmpty()) return emptyMap()
+        return dataSource.connection.use { connection ->
+            buildMap {
+                ids.chunked(1000).forEach { batch ->
+                    val values = connection.createArrayOf("text", batch.toTypedArray())
+                    try {
+                        connection.prepareStatement(
+                    """WITH wanted AS (SELECT unnest(?::text[]) AS track_id), candidates AS (
+                        SELECT t.id AS track_id, w.id AS artwork_id, w.manual_lock, w.is_primary, w.fetched_at,
+                               0 AS entity_priority, 0 AS album_priority
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available AND NOT t.cover_available
+                        JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type='COVER'
+                        UNION ALL
+                        SELECT t.id AS track_id, w.id AS artwork_id, w.manual_lock, w.is_primary, w.fetched_at,
+                               1 AS entity_priority, links.album_priority
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available AND NOT t.cover_available
+                        JOIN LATERAL (
+                            SELECT d.album_id, 0 AS album_priority FROM metadata_track_details d
+                                WHERE d.track_id=t.id AND d.album_id IS NOT NULL
+                            UNION ALL
+                            SELECT at.album_id, 1 AS album_priority FROM metadata_album_tracks at
+                                WHERE at.track_id=t.id
+                        ) links ON TRUE
+                        JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=links.album_id::text AND w.artwork_type='COVER'
+                    )
+                    SELECT DISTINCT ON (track_id) track_id, artwork_id FROM candidates
+                    ORDER BY track_id, manual_lock DESC, entity_priority, album_priority, is_primary DESC, fetched_at DESC, artwork_id""",
+                        ).use { statement ->
+                            statement.setArray(1, values)
+                            statement.executeQuery().use { rows ->
+                                while (rows.next()) put(rows.getString("track_id"), "/api/artwork/${rows.getObject("artwork_id", UUID::class.java)}")
+                            }
+                        }
+                    } finally { values.free() }
+                }
+            }
+        }
+    }
+
     private fun trackDetails(connection: Connection, id: String): TrackDetailsDto? = connection.prepareStatement(
         """SELECT t.*, d.*, d.track_id AS detail_track_id, a.name AS resolved_artist, al.title AS resolved_album,
            EXISTS(SELECT 1 FROM smart_vectors v WHERE v.track_id = t.id AND v.index_kind = 'audio') AS has_embedding
            FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id = t.id
            LEFT JOIN metadata_artists a ON a.id = d.artist_id LEFT JOIN metadata_albums al ON al.id = d.album_id WHERE t.id = ?""",
-    ).use { it.setString(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.trackDetails() else null } }
+    ).use { it.setString(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.trackDetails(connection) else null } }
 
     fun search(query: String, limit: Int, offset: Int): MetadataSearchResponse {
         val normalized = query.trim().take(200)
@@ -841,7 +883,7 @@ internal class MetadataRepository(
     private fun albumSummary(connection: Connection, id: UUID): AlbumSummaryDto = connection.prepareStatement(
         """SELECT a.*, ar.name AS artist_name, (SELECT count(*)::int FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.album_id=a.id AND t.available) AS local_count,
             artwork.id AS artwork_id, artwork.artwork_type, artwork.provider, artwork.source_url, artwork.creator, artwork.attribution, artwork.license, artwork.license_url,
-            artwork.mime_type, artwork.width, artwork.height, artwork.storage_allowed, artwork.manual_lock, (SELECT t.id FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.album_id=a.id AND t.available AND t.cover_available ORDER BY x.position LIMIT 1) AS cover_track_id
+            artwork.mime_type, artwork.width, artwork.height, artwork.storage_allowed, artwork.manual_lock, (SELECT t.id FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.album_id=a.id AND t.available AND t.cover_available ORDER BY x.position, t.id LIMIT 1) AS cover_track_id
             FROM metadata_albums a LEFT JOIN metadata_artists ar ON ar.id=a.primary_artist_id
             LEFT JOIN LATERAL (SELECT * FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=a.id::text AND w.artwork_type='COVER' ORDER BY w.manual_lock DESC, w.is_primary DESC, w.fetched_at DESC LIMIT 1) artwork ON TRUE WHERE a.id=?""",
     ).use { it.setObject(1, id); it.executeQuery().use { rows -> check(rows.next()); rows.albumSummary() } }
@@ -892,14 +934,17 @@ internal class MetadataRepository(
             getTimestamp("updated_at")?.toInstant()?.toString() ?: Instant.EPOCH.toString())
     }
 
-    private fun ResultSet.trackDetails(): TrackDetailsDto {
+    private fun ResultSet.trackDetails(connection: Connection): TrackDetailsDto {
         val id = getString("id")
         val local = runCatching { json.decodeFromString(LocalTrackMetadata.serializer(), getString("local_metadata")) }.getOrDefault(LocalTrackMetadata())
         val available = getBoolean("available")
         val artist = getString("artist") ?: getString("resolved_artist")
         val album = getString("resolved_album") ?: getString("album")
         val hasArtwork = getBoolean("cover_available")
-        val artwork = artworkForTrack(id) ?: if (hasArtwork && available) localArtwork(id) else null
+        val albumId = getObject("album_id", UUID::class.java)
+        val artwork = artworkForTrack(connection, id)
+            ?: (if (hasArtwork && available) localArtwork(id) else null)
+            ?: albumId?.let { artwork(connection, "ALBUM", it.toString(), "COVER") }
         return TrackDetailsDto(id, getString("title"), artist, album, getString("album_artist"),
             (strings("genres") + listOfNotNull(getString("genre"))).distinctBy(MetadataNormalizer::key),
             if (getString("composers") == null) local.composer else strings("composers"), getString("release_date") ?: local.releaseDate,
@@ -927,7 +972,8 @@ internal class MetadataRepository(
 
     private fun localArtwork(trackId: String): ArtworkDto = ArtworkDto("local:$trackId", "/api/tracks/$trackId/cover", "COVER", "LOCAL", storageAllowed = true, mimeType = "image/jpeg")
 
-    private fun artworkForTrack(trackId: String): ArtworkDto? = dataSource.connection.use { artwork(it, "TRACK", trackId, "PHOTO") ?: artwork(it, "TRACK", trackId, "COVER") }
+    private fun artworkForTrack(connection: Connection, trackId: String): ArtworkDto? =
+        artwork(connection, "TRACK", trackId, "PHOTO") ?: artwork(connection, "TRACK", trackId, "COVER")
 
     private fun albumCredits(connection: Connection, albumId: UUID): List<ArtistCreditDto> = connection.prepareStatement("""SELECT a.id, a.name FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available JOIN metadata_track_artists ta ON ta.track_id=at.track_id AND ta.role='ARTIST'
         JOIN metadata_artists a ON a.id=ta.artist_id WHERE at.album_id=? GROUP BY a.id,a.name ORDER BY min(ta.position),lower(a.name) LIMIT 50""").use {

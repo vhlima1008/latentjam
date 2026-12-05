@@ -104,7 +104,7 @@ internal data class MetadataConfig(
                 workerConcurrency = System.getenv("METADATA_WORKER_CONCURRENCY")?.toIntOrNull()?.coerceIn(1, 2) ?: 1,
                 cachePath = Path.of(text("METADATA_CACHE_PATH") ?: "/data/metadata/artwork").toAbsolutePath().normalize(),
                 language = text("METADATA_LANGUAGE") ?: "pt-BR",
-                autoEnrich = bool("METADATA_AUTO_ENRICH", false),
+                autoEnrich = bool("METADATA_AUTO_ENRICH", true),
                 requestTimeoutSeconds = timeout,
             )
         }

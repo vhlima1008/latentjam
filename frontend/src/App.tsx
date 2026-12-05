@@ -118,15 +118,13 @@ function normalizedEntityName(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/gu, "").toLocaleLowerCase("pt-BR").trim().replace(/\s+/gu, " ");
 }
 
-function artistSummaries(metadata: MetadataArtistSummary[], local: Artist[]): Artist[] {
-  const localByName = new Map(local.map((artist) => [normalizedEntityName(artist.name), artist]));
+function artistSummaries(metadata: MetadataArtistSummary[]): Artist[] {
   return metadata.map((artist) => {
-    const fallback = localByName.get(normalizedEntityName(artist.name));
     return {
       id: artist.id,
       name: artist.name,
       trackCount: artist.localTrackCount,
-      coverTrackId: fallback?.coverTrackId ?? null,
+      coverTrackId: null,
       artworkUrl: artist.artwork?.url ?? null,
     };
   });
@@ -161,7 +159,7 @@ async function loadArtistSummaries(limit: number, offset = 0): Promise<Artist[]>
     api.get<MetadataArtistSummary[]>(`/api/artists?limit=${limit}&offset=${offset}`),
   ]);
   if (metadataResult.status === "fulfilled" && metadataResult.value.length) {
-    return artistSummaries(metadataResult.value, localResult.status === "fulfilled" ? localResult.value : []);
+    return artistSummaries(metadataResult.value);
   }
   if (localResult.status === "fulfilled") return localResult.value;
   if (metadataResult.status === "fulfilled") return [];

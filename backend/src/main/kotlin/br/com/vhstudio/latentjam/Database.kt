@@ -32,7 +32,13 @@ internal class Database(config: AppConfig) : AutoCloseable {
                     it.execute("SELECT pg_advisory_xact_lock(73194517)")
                     it.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, installed_at TIMESTAMPTZ NOT NULL DEFAULT now())")
                 }
-                listOf("V1__initial_schema.sql", "V2__music_metadata.sql", "V3__metadata_provider_metrics.sql", "V4__manual_artwork_selection.sql").forEach { file ->
+                listOf(
+                    "V1__initial_schema.sql",
+                    "V2__music_metadata.sql",
+                    "V3__metadata_provider_metrics.sql",
+                    "V4__manual_artwork_selection.sql",
+                    "V5__allow_duplicate_local_album_positions.sql",
+                ).forEach { file ->
                     val version = file.substringBefore("__")
                     val installed = connection.prepareStatement("SELECT 1 FROM schema_migrations WHERE version = ?").use {
                         it.setString(1, version)

@@ -11,7 +11,7 @@ Versão do contrato: MVP atual do LatentJam Web. Todas as rotas abaixo ficam sob
 - Respostas JSON usam `application/json`. Identificadores de artista/álbum/artwork são UUIDs; ID físico de faixa é SHA-256 hexadecimal de 64 caracteres.
 - Paginação: `limit` padrão 50, intervalo 1–200; `offset` padrão 0, máximo 1.000.000. Ordenação é estável por nome/data e ID.
 - Campos opcionais ausentes são `null`; coleções ausentes são `[]`. Nenhum DTO público contém caminho absoluto do filesystem.
-- Erros têm forma `{"error":"mensagem"}`. Códigos usados: 400 parâmetro/corpo inválido, 401 sem sessão, 403 papel/CSRF/senha temporária, 404 entidade não encontrada, 409 correspondência já revisada, 429 autenticação limitada, 503 serviço de metadados desabilitado.
+- Erros têm forma `{"error":"mensagem"}`. Códigos usados: 400 parâmetro/corpo inválido, 401 sem sessão, 403 papel/CSRF/senha temporária, 404 entidade não encontrada, 409 correspondência já revisada, 429 autenticação limitada, 503 provedor/artwork temporariamente indisponível ou serviço de metadados desabilitado. Respostas 503 de imagem incluem `Retry-After`.
 
 ## Endpoints de leitura
 
@@ -36,6 +36,8 @@ Versão do contrato: MVP atual do LatentJam Web. Todas as rotas abaixo ficam sob
 O campo `available=false` pode aparecer em endpoints históricos; uma faixa assim não é reproduzível. Os dados de catálogo externo só aparecem quando vinculados a uma entidade local. `officialTracks` nunca implica que a faixa esteja disponível localmente; veja `availableLocally` e `localTrackId`.
 
 O endpoint de imagem responde diretamente com bytes, não JSON. Use o `artwork.url` do DTO. Para fontes armazenadas localmente o servidor envia `Cache-Control: private, max-age=86400`; fontes remotas que não podem ser armazenadas usam `private, no-store`. `If-None-Match` pode receber `304`.
+
+Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo. Se ela não existir, usa a capa do álbum local associado quando há artwork enriquecido; sem nenhuma dessas fontes o campo é `null`. Retratos de artista usam apenas artwork do tipo `PHOTO`; o servidor não apresenta uma capa de álbum como fotografia do artista.
 
 ## Administração (Owner)
 

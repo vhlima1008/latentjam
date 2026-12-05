@@ -91,6 +91,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
   const crossfadeTimerRef = useRef<number | null>(null);
   const smartPendingRef = useRef(false);
   const smartPromiseRef = useRef<Promise<void> | null>(null);
+  const smartEmptyResultTrackRef = useRef<string | null>(null);
   const playedStackRef = useRef<QueueEntry[]>([]);
   const cycleRef = useRef<QueueEntry[]>([]);
   const navigationContextRef = useRef("QUEUE");
@@ -149,6 +150,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
   }, [shuffle]);
 
   const playEntry = useCallback((entry: QueueEntry, rest: QueueEntry[] = [], startKind = "PICK", previousOutcome = { completed: false, skipped: true }) => {
+    smartEmptyResultTrackRef.current = null;
     if (currentRef.current) {
       recordCurrent(previousOutcome.completed, previousOutcome.skipped);
       playedStackRef.current.push(currentRef.current);
@@ -231,9 +233,17 @@ export function PlayerProvider({ children }: PropsWithChildren) {
         if (currentRef.current?.track.id !== seed.track.id) return;
         const existing = new Set([seed.track.id, ...queueRef.current.map((item) => item.track.id)]);
         const additions = tracks.filter((track) => !existing.has(track.id)).map((track) => ({ track, smartSourced: true }));
-        setQueue([...queueRef.current, ...additions]);
+        if (additions.length) {
+          smartEmptyResultTrackRef.current = null;
+          setQueue([...queueRef.current, ...additions]);
+        } else {
+          // A zero-result response must not retrigger automatic prefetch for this same track.
+          // The explicit "Recomendar" action can still retry, and starting another track resets this guard.
+          smartEmptyResultTrackRef.current = seed.track.id;
+        }
       } catch (reason) {
         console.error("Falha ao gerar recomendações", reason);
+        smartEmptyResultTrackRef.current = seed.track.id;
         setError("Não foi possível gerar recomendações.");
       } finally {
         smartPendingRef.current = false;
@@ -538,7 +548,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const next = queue[0];
     if (next) preloadNext(next);
-    else if (current && smartEnabled && queue.length < 3 && !smartPendingRef.current) {
+    else if (current && smartEnabled && queue.length < 3 && !smartPendingRef.current && smartEmptyResultTrackRef.current !== current.track.id) {
       void requestSmartQueue();
     }
   }, [current, queue, smartEnabled, preloadNext, requestSmartQueue]);
