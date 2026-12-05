@@ -233,7 +233,8 @@ export function PlayerProvider({ children }: PropsWithChildren) {
         const additions = tracks.filter((track) => !existing.has(track.id)).map((track) => ({ track, smartSourced: true }));
         setQueue([...queueRef.current, ...additions]);
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : "A SMART Queue não pôde ser criada.");
+        console.error("Falha ao gerar recomendações", reason);
+        setError("Não foi possível gerar recomendações.");
       } finally {
         smartPendingRef.current = false;
         setSmartLoading(false);

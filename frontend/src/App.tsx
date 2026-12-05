@@ -72,6 +72,14 @@ function Icon({ name, size = 18, className }: { name: IconName; size?: number; c
   return <Component size={size} className={className} aria-hidden="true" />;
 }
 
+function RecommendationIndicator() {
+  return (
+    <span className="recommendation-indicator" role="img" aria-label="Faixa recomendada por IA">
+      <SparklesIcon className="recommendation-indicator-icon" size={14} aria-hidden="true" />
+    </span>
+  );
+}
+
 function routeFromLocation(): { page: Page; query: string } {
   const hash = window.location.hash.replace(/^#\/?/u, "");
   const [route = "home", query = ""] = hash.split("?", 2);
@@ -837,7 +845,7 @@ function SettingsPage({
           <Slider value={crossfadeDraft} min={0} max={12} step={1} ariaLabel="Duração do crossfade em segundos" onValueChange={setCrossfadeDraft} />
           <Button variant="secondary" onClick={() => changePreference("crossfadeSeconds", crossfadeDraft)}>Salvar duração</Button>
         </div>
-        <SettingsItem title="Aprender com meus hábitos" description="Usa seu histórico ao montar filas SMART." control={<Switch checked={player.preferences.learnFromHabits} onCheckedChange={(value) => changePreference("learnFromHabits", value)} aria-label="Aprender com meus hábitos" />} />
+        <SettingsItem title="Aprender com meus hábitos" description="Usa seu histórico ao gerar recomendações." control={<Switch checked={player.preferences.learnFromHabits} onCheckedChange={(value) => changePreference("learnFromHabits", value)} aria-label="Aprender com meus hábitos" />} />
       </SettingsGroup>
       <SettingsGroup title="Conta" description="Acesso à biblioteca compartilhada.">
         <SettingsItem title="Usuário" description={user.role === "OWNER" ? "Owner da biblioteca" : "Membro da família"} control={<span className="settings-value">{user.username}</span>} />
@@ -928,7 +936,7 @@ function AdminPanel() {
             <div><dt>Falhas</dt><dd>{job.failed.toLocaleString("pt-BR")}</dd></div>
           </dl>
         </>}
-        {interrupted && <p className="admin-helper">Os embeddings já gravados são preservados. Ao iniciar novamente, o SMART sincroniza o catálogo e pula as faixas cujo conteúdo não mudou.</p>}
+        {interrupted && <p className="admin-helper">Os embeddings já gravados são preservados. Ao retomar, a análise sincroniza o catálogo e ignora as faixas sem alterações.</p>}
         {job?.status === "FAILED" && !interrupted && job.error && <p className="admin-helper admin-helper-error">{job.error}</p>}
         <div className="form-actions">
           <Button variant="primary" disabled={busy || !!active} onClick={() => void startIndex()}>{interrupted || job?.status === "PAUSED" ? "Retomar análise" : job?.status === "COMPLETED" ? "Sincronizar e analisar" : "Sincronizar e analisar biblioteca"}</Button>
@@ -1023,7 +1031,7 @@ function PlaylistEditor({ initial, onClose, onSaved }: { initial: Playlist | nul
           </header>
           <div className="playlist-editor-scroll">
             <label className="form-field" htmlFor="playlist-name">Nome da playlist<input id="playlist-name" name="name" autoComplete="off" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} required /></label>
-            <div className="playlist-smart-setting"><div><strong>Manter junto no SMART</strong><span>Use esta playlist como um grupo de continuidade.</span></div><Switch checked={keepInSmart} onCheckedChange={setKeepInSmart} aria-label="Manter junto no SMART" /></div>
+            <div className="playlist-continuity-setting"><div><strong>Manter faixas juntas</strong><span>Priorize estas faixas em sequência nas recomendações.</span></div><Switch checked={keepInSmart} onCheckedChange={setKeepInSmart} aria-label="Manter faixas juntas" /></div>
             <details className="selected-order">
               <summary>Ordem da playlist <span>{selectedIds.length} faixas</span></summary>
               <div className="selected-order-list">{selectedTracks.length ? selectedTracks.map((track, index) => <div className="selected-order-row" key={track.id}>
@@ -1063,7 +1071,7 @@ function QueuePanel() {
         {player.current && <section className="queue-current-track">
           <Artwork track={player.current.track} mode="track" alt="" size={58} priority />
           <span><small>Tocando agora</small><strong>{player.current.track.title}</strong><span>{player.current.track.artist || "Artista desconhecido"}</span></span>
-          {player.current.smartSourced && <span className="smart-status">SMART</span>}
+          {player.current.smartSourced && <RecommendationIndicator />}
         </section>}
         <ScrollArea
           className="queue-list"
@@ -1073,7 +1081,7 @@ function QueuePanel() {
           <IconTooltipButton className="queue-cover-button" label={"Tocar " + entry.track.title} onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><Artwork track={entry.track} mode="track" alt="" size={48} /></IconTooltipButton>
           <button className="queue-track-copy" onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><strong>{entry.track.title}</strong><span>{entry.track.artist || "Artista desconhecido"}</span></button>
           <div className="queue-item-controls">
-            {entry.smartSourced && <span className="smart-status">SMART</span>}
+            {entry.smartSourced && <RecommendationIndicator />}
             <div className="queue-item-actions">
               <IconTooltipButton label="Mover para cima" disabled={index === 0} onClick={() => player.moveQueueItem(index, -1)}><ArrowUpIcon size={16} aria-hidden="true" /></IconTooltipButton>
               <IconTooltipButton label="Mover para baixo" disabled={index === player.queue.length - 1} onClick={() => player.moveQueueItem(index, 1)}><ArrowDownIcon size={16} aria-hidden="true" /></IconTooltipButton>
@@ -1081,9 +1089,9 @@ function QueuePanel() {
             </div>
           </div>
         </div>)}</ScrollArea>
-        {!player.queue.length && <EmptyState title="Sua fila está vazia" description="Reproduza uma faixa ou crie uma fila SMART para continuar ouvindo." icon={<AudioLinesIcon size={24} />} />}
+        {!player.queue.length && <EmptyState title="Sua fila está vazia" description="Reproduza uma faixa ou peça recomendações para continuar ouvindo." icon={<AudioLinesIcon size={24} />} />}
         <footer className="queue-panel-footer">
-          <Button variant="primary" className="queue-smart-button" onClick={() => void player.requestSmartQueue()} disabled={!player.current || player.smartLoading}>
+          <Button variant="primary" className="queue-recommend-button" onClick={() => void player.requestSmartQueue()} disabled={!player.current || player.smartLoading}>
             <SparklesIcon className="button-icon" size={16} aria-hidden="true" /> {player.smartLoading ? "Preparando recomendações…" : "Recomendar"}
           </Button>
         </footer>
@@ -1125,7 +1133,7 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
           <strong>{player.current?.track.title ?? "LatentJam"}</strong>
           <span>{player.current?.track.artist || (player.current ? "Artista desconhecido" : "Escolha uma música para começar")}</span>
         </button>
-        {player.current && player.current.smartSourced && <span className="smart-status">SMART</span>}
+        {player.current && player.current.smartSourced && <RecommendationIndicator />}
         <IconTooltipButton label={favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"} className={"icon-button player-favorite" + (favorite ? " is-on" : "")} aria-pressed={favorite} disabled={!player.current || favoriteBusy} onClick={() => void toggleFavorite()}><HeartIcon size={18} aria-hidden="true" /></IconTooltipButton>
       </div>
       <div className="player-center">
@@ -1179,7 +1187,7 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
                     <IconTooltipButton className="queue-cover-button" label={"Tocar " + entry.track.title} onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><Artwork track={entry.track} mode="track" alt="" size={48} /></IconTooltipButton>
                     <button className="queue-track-copy" onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><strong>{entry.track.title}</strong><span>{entry.track.artist || "Artista desconhecido"}</span></button>
                     <div className="queue-item-controls">
-                      {entry.smartSourced && <span className="smart-status">SMART</span>}
+                      {entry.smartSourced && <RecommendationIndicator />}
                       <div className="queue-item-actions">
                         <IconTooltipButton label="Mover para cima" disabled={index === 0} onClick={() => player.moveQueueItem(index, -1)}><ArrowUpIcon size={16} aria-hidden="true" /></IconTooltipButton>
                         <IconTooltipButton label="Mover para baixo" disabled={index === player.queue.length - 1} onClick={() => player.moveQueueItem(index, 1)}><ArrowDownIcon size={16} aria-hidden="true" /></IconTooltipButton>
@@ -1188,8 +1196,8 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
                     </div>
                   </div>)}
                 </div> : <p className="expanded-inline-queue-empty">A fila está vazia.</p>}
-                <Button variant="primary" className="expanded-inline-smart-button" onClick={() => void player.requestSmartQueue()} disabled={player.smartLoading}>
-                  <SparklesIcon className="button-icon" size={16} aria-hidden="true" /> {player.smartLoading ? "Preparando recomendações…" : "Recomendar com SMART"}
+                <Button variant="primary" className="expanded-inline-recommend-button" onClick={() => void player.requestSmartQueue()} disabled={player.smartLoading}>
+                  <SparklesIcon className="button-icon" size={16} aria-hidden="true" /> {player.smartLoading ? "Preparando recomendações…" : "Recomendar"}
                 </Button>
               </section>
             </> : <EmptyState title="Escolha uma música" description="O player mantém a reprodução ao navegar pela biblioteca." icon={<AudioLinesIcon size={28} />} action={<Button onClick={() => { setExpanded(false); navigate("tracks"); }}>Explorar músicas</Button>} />}

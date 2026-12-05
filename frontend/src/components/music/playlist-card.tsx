@@ -38,7 +38,7 @@ export function PlaylistCard({
       <div className="playlist-card-heading">
         <div className="playlist-card-title">
           <h2>{playlist.name}</h2>
-          <p>{playlist.tracks.length} {playlist.tracks.length === 1 ? "faixa" : "faixas"}{playlist.keepInSmart ? " · Mantida no SMART" : ""}</p>
+          <p>{playlist.tracks.length} {playlist.tracks.length === 1 ? "faixa" : "faixas"}{playlist.keepInSmart ? " · Faixas agrupadas" : ""}</p>
         </div>
         <div className="playlist-card-actions">
           <IconTooltipButton label="Editar playlist" onClick={onEdit}><SettingsIcon size={17} aria-hidden="true" /></IconTooltipButton>
