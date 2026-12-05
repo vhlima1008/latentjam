@@ -25,18 +25,71 @@ export interface Track {
   favorite: boolean;
 }
 
+export interface MetadataArtwork {
+  id: string;
+  url: string;
+  type: string;
+  provider: string;
+  creator: string | null;
+  attribution: string | null;
+  license: string | null;
+  licenseUrl: string | null;
+  mimeType: string | null;
+  width: number | null;
+  height: number | null;
+  storageAllowed: boolean;
+  selectedManually: boolean;
+}
+
+export interface MetadataArtistSummary {
+  id: string;
+  name: string;
+  sortName: string | null;
+  artistType: string | null;
+  musicbrainzId: string | null;
+  wikidataId: string | null;
+  artwork: MetadataArtwork | null;
+  localAlbumCount: number;
+  localTrackCount: number;
+  metadataStatus: string;
+}
+
+export interface MetadataAlbumSummary {
+  id: string;
+  title: string;
+  artistId: string | null;
+  artistName: string | null;
+  releaseType: string | null;
+  releaseDate: string | null;
+  year: number | null;
+  musicbrainzReleaseId: string | null;
+  musicbrainzReleaseGroupId: string | null;
+  artwork: MetadataArtwork | null;
+  localTrackCount: number;
+  officialTrackCount: number | null;
+  metadataStatus: string;
+}
+
+export interface MetadataTrackReference {
+  id: string;
+}
+
 export interface Artist {
+  id?: string;
   name: string;
   trackCount: number;
   coverTrackId: string | null;
+  artworkUrl?: string | null;
 }
 
 export interface Album {
+  id?: string;
   name: string;
   artist: string | null;
   year: number | null;
   trackCount: number;
   coverTrackId: string | null;
+  artworkUrl?: string | null;
 }
 
 export interface Playlist {

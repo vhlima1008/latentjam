@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
-import { api, ApiError, type Album, type AnalysisJob, type Artist, type HistoryEntry, type Member, type Playlist, type Preferences, type Track, type User } from "./api";
+import { api, ApiError, type Album, type AnalysisJob, type Artist, type HistoryEntry, type Member, type MetadataAlbumSummary, type MetadataArtistSummary, type MetadataTrackReference, type Playlist, type Preferences, type Track, type User } from "./api";
 import { PlayerProvider, usePlayer } from "./player";
 import { ThemeProvider, useTheme, type ThemePreference } from "./theme";
 import { Artwork } from "./components/music/artwork";
@@ -46,6 +46,7 @@ import { XIcon } from "./components/ui/x";
 
 type Page = "home" | "search" | "tracks" | "artists" | "albums" | "favorites" | "playlists" | "history" | "library" | "settings" | "admin" | "password";
 type IconName = "home" | "search" | "music" | "artists" | "albums" | "favorites" | "playlists" | "history" | "settings" | "admin";
+type ArtistTrackPage = { artistId: string; nextOffset: number };
 const pageLabels: Record<Page, string> = {
   home: "Para você", search: "Pesquisar", tracks: "Músicas", artists: "Artistas", albums: "Álbuns",
   favorites: "Favoritos", playlists: "Playlists", history: "Histórico", library: "Biblioteca",
@@ -111,6 +112,86 @@ function tracksUrl({ limit, offset = 0, query, ids }: { limit?: number; offset?:
     if (query) params.set("q", query);
   }
   return "/api/library/tracks?" + params.toString();
+}
+
+function normalizedEntityName(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/gu, "").toLocaleLowerCase("pt-BR").trim().replace(/\s+/gu, " ");
+}
+
+function artistSummaries(metadata: MetadataArtistSummary[], local: Artist[]): Artist[] {
+  const localByName = new Map(local.map((artist) => [normalizedEntityName(artist.name), artist]));
+  return metadata.map((artist) => {
+    const fallback = localByName.get(normalizedEntityName(artist.name));
+    return {
+      id: artist.id,
+      name: artist.name,
+      trackCount: artist.localTrackCount,
+      coverTrackId: fallback?.coverTrackId ?? null,
+      artworkUrl: artist.artwork?.url ?? null,
+    };
+  });
+}
+
+function albumSummaries(metadata: MetadataAlbumSummary[], local: Album[]): Album[] {
+  const byAlbumArtist = new Map(local.map((album) => [`${normalizedEntityName(album.name)}\u0000${normalizedEntityName(album.artist ?? "")}`, album]));
+  const localByTitle = new Map<string, Album[]>();
+  local.forEach((album) => {
+    const key = normalizedEntityName(album.name);
+    localByTitle.set(key, [...(localByTitle.get(key) ?? []), album]);
+  });
+  return metadata.map((album) => {
+    const key = `${normalizedEntityName(album.title)}\u0000${normalizedEntityName(album.artistName ?? "")}`;
+    const sameTitle = localByTitle.get(normalizedEntityName(album.title)) ?? [];
+    const fallback = byAlbumArtist.get(key) ?? (sameTitle.length === 1 ? sameTitle[0] : undefined);
+    return {
+      id: album.id,
+      name: album.title,
+      artist: album.artistName ?? fallback?.artist ?? null,
+      year: album.year ?? fallback?.year ?? null,
+      trackCount: album.localTrackCount,
+      coverTrackId: fallback?.coverTrackId ?? null,
+      artworkUrl: album.artwork?.url ?? null,
+    };
+  });
+}
+
+async function loadArtistSummaries(limit: number, offset = 0): Promise<Artist[]> {
+  const [localResult, metadataResult] = await Promise.allSettled([
+    api.get<Artist[]>(`/api/library/artists?limit=${limit}&offset=${offset}`),
+    api.get<MetadataArtistSummary[]>(`/api/artists?limit=${limit}&offset=${offset}`),
+  ]);
+  if (metadataResult.status === "fulfilled" && metadataResult.value.length) {
+    return artistSummaries(metadataResult.value, localResult.status === "fulfilled" ? localResult.value : []);
+  }
+  if (localResult.status === "fulfilled") return localResult.value;
+  if (metadataResult.status === "fulfilled") return [];
+  throw localResult.reason;
+}
+
+async function loadAlbumSummaries(limit: number, offset = 0): Promise<Album[]> {
+  const [localResult, metadataResult] = await Promise.allSettled([
+    api.get<Album[]>(`/api/library/albums?limit=${limit}&offset=${offset}`),
+    api.get<MetadataAlbumSummary[]>(`/api/albums?limit=${limit}&offset=${offset}`),
+  ]);
+  if (metadataResult.status === "fulfilled" && metadataResult.value.length) {
+    return albumSummaries(metadataResult.value, localResult.status === "fulfilled" ? localResult.value : []);
+  }
+  if (localResult.status === "fulfilled") return localResult.value;
+  if (metadataResult.status === "fulfilled") return [];
+  throw localResult.reason;
+}
+
+async function hydrateMetadataTracks(references: MetadataTrackReference[]): Promise<Track[]> {
+  const ids = references.map(({ id }) => id);
+  if (!ids.length) return [];
+  const batches: string[][] = [];
+  for (let index = 0; index < ids.length; index += 100) batches.push(ids.slice(index, index + 100));
+  const pages = await Promise.all(batches.map((batch) => api.get<Track[]>(tracksUrl({ ids: batch }))));
+  const tracksById = new Map(pages.flat().map((track) => [track.id, track]));
+  return ids.flatMap((id) => {
+    const track = tracksById.get(id);
+    return track ? [track] : [];
+  });
 }
 
 function formatTime(seconds: number) {
@@ -383,6 +464,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   const [detailTracks, setDetailTracks] = useState<Track[]>([]);
   const [detailTitle, setDetailTitle] = useState<string | null>(null);
   const [detailReturnPage, setDetailReturnPage] = useState<Page>("artists");
+  const [detailArtistPage, setDetailArtistPage] = useState<ArtistTrackPage | null>(null);
   const [recommendations, setRecommendations] = useState<{ track: Track; score: number }[]>([]);
   const [loading, setLoading] = useState(false);
   const [moreLoading, setMoreLoading] = useState(false);
@@ -413,6 +495,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
       setSearchInput(route.query);
       setSearchQuery(route.query);
       setDetailTitle(null);
+      setDetailArtistPage(null);
     };
     window.addEventListener("popstate", syncLocation);
     window.addEventListener("hashchange", syncLocation);
@@ -431,6 +514,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     setPage(nextPage);
     setDetailTitle(null);
     setDetailTracks([]);
+    setDetailArtistPage(null);
     setPageError(null);
     if (nextPage !== "search") {
       setSearchInput("");
@@ -456,8 +540,8 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
             api.get<Track[]>(tracksUrl({ limit: 12 })),
             api.get<Playlist[]>("/api/playlists"),
             api.get<HistoryEntry[]>("/api/history?limit=12"),
-            api.get<Artist[]>("/api/library/artists?limit=6"),
-            api.get<Album[]>("/api/library/albums?limit=6"),
+            loadArtistSummaries(6),
+            loadAlbumSummaries(6),
           ]);
           if (trackResult.status === "rejected") throw trackResult.reason;
           const recent = historyResult.status === "fulfilled" ? historyResult.value : [];
@@ -473,10 +557,10 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
           const result = await api.get<Track[]>(tracksUrl({ limit: 300, offset: 0, query: page === "search" ? searchQuery : "" }));
           if (active) { setTracks(result); setTrackOffset(result.length); }
         } else if (page === "artists") {
-          const result = await api.get<Artist[]>("/api/library/artists?limit=60&offset=0");
+          const result = await loadArtistSummaries(60, 0);
           if (active) { setArtists(result); setArtistOffset(result.length); }
         } else if (page === "albums") {
-          const result = await api.get<Album[]>("/api/library/albums?limit=60&offset=0");
+          const result = await loadAlbumSummaries(60, 0);
           if (active) { setAlbums(result); setAlbumOffset(result.length); }
         } else if (page === "favorites") {
           const result = await api.get<Track[]>("/api/favorites?limit=300&offset=0");
@@ -547,21 +631,42 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     } catch (reason) { toast.error(errorForUser(reason, "Não foi possível buscar faixas parecidas.")); }
   };
 
-  const openArtist = async (artist: string) => {
+  const openArtist = async (artist: Artist) => {
     try {
-      const result = await api.get<Track[]>("/api/library/artists/" + encodeURIComponent(artist));
-      setDetailReturnPage("artists"); setDetailTitle(artist); setDetailTracks(result); setPage("tracks"); setPageError(null); writeRoute("tracks");
+      if (artist.id) {
+        const references = await api.get<MetadataTrackReference[]>(`/api/artists/${encodeURIComponent(artist.id)}/tracks?limit=200&offset=0`);
+        const result = await hydrateMetadataTracks(references);
+        setDetailArtistPage(references.length === 200 ? { artistId: artist.id, nextOffset: references.length } : null);
+        setDetailReturnPage("artists"); setDetailTitle(artist.name); setDetailTracks(result); setPage("tracks"); setPageError(null); writeRoute("tracks");
+      } else {
+        const result = await api.get<Track[]>("/api/library/artists/" + encodeURIComponent(artist.name));
+        setDetailArtistPage(null);
+        setDetailReturnPage("artists"); setDetailTitle(artist.name); setDetailTracks(result); setPage("tracks"); setPageError(null); writeRoute("tracks");
+      }
     } catch (reason) { toast.error(errorForUser(reason, "Não foi possível abrir este artista.")); }
   };
 
   const openAlbum = async (album: Album) => {
     try {
-      const params = new URLSearchParams();
-      if (album.artist) params.set("artist", album.artist);
-      const suffix = params.toString() ? "?" + params.toString() : "";
-      const result = await api.get<Track[]>("/api/library/albums/" + encodeURIComponent(album.name) + suffix);
+      const result = album.id
+        ? await hydrateMetadataTracks(await api.get<MetadataTrackReference[]>(`/api/albums/${encodeURIComponent(album.id)}/tracks`))
+        : await api.get<Track[]>("/api/library/albums/" + encodeURIComponent(album.name) + (album.artist ? "?artist=" + encodeURIComponent(album.artist) : ""));
+      setDetailArtistPage(null);
       setDetailReturnPage("albums"); setDetailTitle(album.name); setDetailTracks(result); setPage("tracks"); setPageError(null); writeRoute("tracks");
     } catch (reason) { toast.error(errorForUser(reason, "Não foi possível abrir este álbum. Tente novamente.")); }
+  };
+
+  const loadMoreArtistTracks = async () => {
+    if (!detailArtistPage || moreLoading) return;
+    setMoreLoading(true);
+    try {
+      const page = detailArtistPage;
+      const references = await api.get<MetadataTrackReference[]>(`/api/artists/${encodeURIComponent(page.artistId)}/tracks?limit=200&offset=${page.nextOffset}`);
+      const result = await hydrateMetadataTracks(references);
+      setDetailTracks((current) => [...current, ...result]);
+      setDetailArtistPage(references.length === 200 ? { artistId: page.artistId, nextOffset: page.nextOffset + references.length } : null);
+    } catch (reason) { toast.error(errorForUser(reason, "Não foi possível carregar mais faixas.")); }
+    finally { setMoreLoading(false); }
   };
 
   const loadMoreTracks = async () => {
@@ -581,7 +686,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   const loadMoreArtists = async () => {
     setMoreLoading(true);
     try {
-      const result = await api.get<Artist[]>(`/api/library/artists?limit=60&offset=${artistOffset}`);
+      const result = await loadArtistSummaries(60, artistOffset);
       setArtists((current) => [...current, ...result]); setArtistOffset((current) => current + result.length);
     } catch (reason) { toast.error(errorForUser(reason, "Não foi possível carregar mais artistas.")); }
     finally { setMoreLoading(false); }
@@ -590,7 +695,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   const loadMoreAlbums = async () => {
     setMoreLoading(true);
     try {
-      const result = await api.get<Album[]>(`/api/library/albums?limit=60&offset=${albumOffset}`);
+      const result = await loadAlbumSummaries(60, albumOffset);
       setAlbums((current) => [...current, ...result]); setAlbumOffset((current) => current + result.length);
     } catch (reason) { toast.error(errorForUser(reason, "Não foi possível carregar mais álbuns.")); }
     finally { setMoreLoading(false); }
@@ -688,11 +793,11 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
       {(homeArtists.length > 0 || homeAlbums.length > 0) && <div className="home-entity-sections">
         {homeAlbums.length > 0 && <section className="home-section">
           <SectionHeading title="Álbuns" action={<Button variant="ghost" onClick={() => navigate("albums")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
+          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.id ?? album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
         </section>}
         {homeArtists.length > 0 && <section className="home-section">
           <SectionHeading title="Artistas" action={<Button variant="ghost" onClick={() => navigate("artists")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.name} artist={artist} onOpen={() => void openArtist(artist.name)} />)}</div>
+          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.id ?? artist.name} artist={artist} onOpen={() => void openArtist(artist)} />)}</div>
         </section>}
       </div>}
       {tracks.length > 0 && <section className="home-section">
@@ -723,11 +828,11 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     const visibleTracks = detailTitle ? detailTracks : tracks;
     content = loading ? <LoadingRows /> : <>
       {detailTitle && <Button variant="ghost" className="back-button" onClick={() => { setDetailTitle(null); setDetailTracks([]); navigate(detailReturnPage); }}><ArrowLeftIcon size={16} className="button-icon" aria-hidden="true" /> Voltar para {pageLabels[detailReturnPage].toLocaleLowerCase("pt-BR")}</Button>}
-      {visibleTracks.length ? <>{rows(visibleTracks)}{!detailTitle && visibleTracks.length >= 300 && <div className="load-more"><Button onClick={() => void loadMoreTracks()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais faixas"}</Button></div>}</> : <EmptyState title="Nenhuma faixa disponível" description="O acervo ainda não contém músicas para mostrar." icon={<AudioLinesIcon size={24} />} />}
+      {visibleTracks.length ? <>{rows(visibleTracks)}{detailArtistPage && <div className="load-more"><Button onClick={() => void loadMoreArtistTracks()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais faixas"}</Button></div>}{!detailTitle && visibleTracks.length >= 300 && <div className="load-more"><Button onClick={() => void loadMoreTracks()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais faixas"}</Button></div>}</> : <EmptyState title="Nenhuma faixa disponível" description="O acervo ainda não contém músicas para mostrar." icon={<AudioLinesIcon size={24} />} />}
     </>;
   }
-  else if (page === "artists") content = loading ? <div className="collection-grid">{[0, 1, 2, 3, 4, 5].map((item) => <div className="collection-skeleton" key={item} />)}</div> : artists.length ? <><div className="collection-grid">{artists.map((artist) => <ArtistCard key={artist.name} artist={artist} onOpen={() => void openArtist(artist.name)} />)}</div>{artists.length >= 60 && <div className="load-more"><Button onClick={() => void loadMoreArtists()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais artistas"}</Button></div>}</> : <EmptyState title="Nenhum artista disponível" description="Os artistas aparecem aqui quando o acervo estiver sincronizado." icon={<UsersRoundIcon size={24} />} />;
-  else if (page === "albums") content = loading ? <div className="collection-grid">{[0, 1, 2, 3, 4, 5].map((item) => <div className="collection-skeleton" key={item} />)}</div> : albums.length ? <><div className="collection-grid">{albums.map((album) => <AlbumCard key={album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>{albums.length >= 60 && <div className="load-more"><Button onClick={() => void loadMoreAlbums()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais álbuns"}</Button></div>}</> : <EmptyState title="Nenhum álbum disponível" description="Os álbuns aparecem aqui quando o acervo estiver sincronizado." icon={<Disc3Icon size={24} />} />;
+  else if (page === "artists") content = loading ? <div className="collection-grid">{[0, 1, 2, 3, 4, 5].map((item) => <div className="collection-skeleton" key={item} />)}</div> : artists.length ? <><div className="collection-grid">{artists.map((artist) => <ArtistCard key={artist.id ?? artist.name} artist={artist} onOpen={() => void openArtist(artist)} />)}</div>{artists.length >= 60 && <div className="load-more"><Button onClick={() => void loadMoreArtists()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais artistas"}</Button></div>}</> : <EmptyState title="Nenhum artista disponível" description="Os artistas aparecem aqui quando o acervo estiver sincronizado." icon={<UsersRoundIcon size={24} />} />;
+  else if (page === "albums") content = loading ? <div className="collection-grid">{[0, 1, 2, 3, 4, 5].map((item) => <div className="collection-skeleton" key={item} />)}</div> : albums.length ? <><div className="collection-grid">{albums.map((album) => <AlbumCard key={album.id ?? album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>{albums.length >= 60 && <div className="load-more"><Button onClick={() => void loadMoreAlbums()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais álbuns"}</Button></div>}</> : <EmptyState title="Nenhum álbum disponível" description="Os álbuns aparecem aqui quando o acervo estiver sincronizado." icon={<Disc3Icon size={24} />} />;
   else if (page === "favorites") content = loading ? <LoadingRows /> : favorites.length ? <>{rows(favorites)}{favorites.length >= 300 && <div className="load-more"><Button onClick={() => void loadMoreTracks()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais favoritos"}</Button></div>}</> : <EmptyState title="Seus favoritos aparecem aqui" description="Abra as ações de uma faixa para guardá-la nos favoritos." icon={<HeartIcon size={24} />} action={<Button variant="ghost" onClick={() => navigate("tracks")}>Explorar músicas</Button>} />;
   else if (page === "playlists") content = loading ? <LoadingRows /> : playlists.length ? <div className="playlist-grid">{playlists.map((playlist) => <PlaylistCard
     key={playlist.id}
