@@ -243,7 +243,7 @@ function ProfileMenu({ user, navigate, onLogout }: { user: User; navigate: (page
         <TooltipContent side="bottom">Conta de {user.username}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="profile-menu">
-        <DropdownMenuLabel>
+        <DropdownMenuLabel className="profile-menu-label">
           <span className="profile-menu-name">{user.username}</span>
           <span className="profile-menu-role">{user.role === "OWNER" ? "Owner da biblioteca" : "Membro da família"}</span>
         </DropdownMenuLabel>
