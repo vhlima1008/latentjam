@@ -1188,6 +1188,9 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
                     </div>
                   </div>)}
                 </div> : <p className="expanded-inline-queue-empty">A fila está vazia.</p>}
+                <Button variant="primary" className="expanded-inline-smart-button" onClick={() => void player.requestSmartQueue()} disabled={player.smartLoading}>
+                  <SparklesIcon className="button-icon" size={16} aria-hidden="true" /> {player.smartLoading ? "Preparando recomendações…" : "Recomendar com SMART"}
+                </Button>
               </section>
             </> : <EmptyState title="Escolha uma música" description="O player mantém a reprodução ao navegar pela biblioteca." icon={<AudioLinesIcon size={28} />} action={<Button onClick={() => { setExpanded(false); navigate("tracks"); }}>Explorar músicas</Button>} />}
           </div>

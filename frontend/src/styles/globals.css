@@ -597,6 +597,7 @@ img { display: block; max-width: 100%; }
   .expanded-inline-queue-header h3 { margin: 0; font-size: 15px; font-weight: 620; }
   .expanded-inline-queue-header span, .expanded-inline-queue-empty { color: var(--muted-foreground); font-size: 11px; }
   .expanded-inline-queue-empty { margin: 0; padding: 14px 0; }
+  .expanded-inline-smart-button { width: 100%; margin-top: 10px; }
   .profile-menu { right: 8px; }
 }
 
