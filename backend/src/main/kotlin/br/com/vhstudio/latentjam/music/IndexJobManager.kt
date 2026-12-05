@@ -5,6 +5,7 @@
 package br.com.vhstudio.latentjam.music
 
 import br.com.vhstudio.latentjam.AppConfig
+import br.com.vhstudio.latentjam.metadata.MetadataRepository
 import io.github.nikitasud.latentjam.smart.SimilarityEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -38,6 +39,7 @@ internal class IndexJobManager(
     private val scanner: LibraryScanner,
     private val engine: SimilarityEngine,
     private val scope: CoroutineScope,
+    private val metadataRepository: MetadataRepository,
 ) {
     private val running = AtomicBoolean(false)
 
@@ -100,6 +102,8 @@ internal class IndexJobManager(
         if (pauseRequested(id)) return pause(id)
         val scan = scanner.scan()
         val library = catalog.allAvailable()
+        metadataRepository.syncLocalCatalog(library)
+        if (config.metadata.autoEnrich && config.metadata.enabled) metadataRepository.enqueue("ENRICH_TRACK")
         engine.initialize().getOrThrow()
         val descriptors = library.map { it.descriptor(config.musicRoot) }
         engine.synchronizeLibrary(descriptors, pruneMissing = true)

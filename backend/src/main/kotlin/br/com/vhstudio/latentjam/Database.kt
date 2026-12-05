@@ -32,19 +32,22 @@ internal class Database(config: AppConfig) : AutoCloseable {
                     it.execute("SELECT pg_advisory_xact_lock(73194517)")
                     it.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, installed_at TIMESTAMPTZ NOT NULL DEFAULT now())")
                 }
-                val current = connection.prepareStatement("SELECT 1 FROM schema_migrations WHERE version = ?").use {
-                    it.setString(1, "V1")
-                    it.executeQuery().use { rows -> rows.next() }
-                }
-                if (!current) {
-                    val migration = checkNotNull(javaClass.getResourceAsStream("/db/migration/V1__initial_schema.sql"))
-                        .bufferedReader().use { it.readText() }
-                    connection.createStatement().use { statement ->
-                        migration.split(';').map(String::trim).filter(String::isNotEmpty).forEach(statement::execute)
+                listOf("V1__initial_schema.sql", "V2__music_metadata.sql", "V3__metadata_provider_metrics.sql", "V4__manual_artwork_selection.sql").forEach { file ->
+                    val version = file.substringBefore("__")
+                    val installed = connection.prepareStatement("SELECT 1 FROM schema_migrations WHERE version = ?").use {
+                        it.setString(1, version)
+                        it.executeQuery().use { rows -> rows.next() }
                     }
-                    connection.prepareStatement("INSERT INTO schema_migrations(version) VALUES (?)").use {
-                        it.setString(1, "V1")
-                        it.executeUpdate()
+                    if (!installed) {
+                        val migration = checkNotNull(javaClass.getResourceAsStream("/db/migration/$file"))
+                            .bufferedReader().use { it.readText() }
+                        connection.createStatement().use { statement ->
+                            migration.split(';').map(String::trim).filter(String::isNotEmpty).forEach(statement::execute)
+                        }
+                        connection.prepareStatement("INSERT INTO schema_migrations(version) VALUES (?)").use {
+                            it.setString(1, version)
+                            it.executeUpdate()
+                        }
                     }
                 }
                 connection.commit()

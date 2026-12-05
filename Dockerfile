@@ -29,11 +29,11 @@ ENV APP_PORT=8080 \
     ANALYSIS_BATCH_SIZE=4 \
     JAVA_TOOL_OPTIONS="-Xms128m -Xmx768m -XX:MaxDirectMemorySize=256m -XX:ActiveProcessorCount=2 -XX:+ExitOnOutOfMemoryError --enable-native-access=ALL-UNNAMED"
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libstdc++6 \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libchromaprint-tools libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 latentjam \
     && useradd --system --uid 10001 --gid latentjam --home-dir /opt/latentjam --create-home latentjam \
-    && install -d -o latentjam -g latentjam /music /opt/latentjam/lib /opt/latentjam/models /opt/latentjam/www /opt/latentjam/licenses
+    && install -d -o latentjam -g latentjam /music /data/metadata/artwork /opt/latentjam/lib /opt/latentjam/models /opt/latentjam/www /opt/latentjam/licenses
 COPY --from=app-build --chown=latentjam:latentjam /workspace/backend/build/install/latentjam-web-backend /opt/latentjam/app
 COPY --from=app-build --chown=latentjam:latentjam /tmp/ljq4/libljq4.so /opt/latentjam/lib/libljq4.so
 COPY --from=app-build --chown=latentjam:latentjam /workspace/androidApp/src/main/assets/ml/ /opt/latentjam/models/

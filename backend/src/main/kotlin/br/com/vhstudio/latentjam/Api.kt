@@ -10,6 +10,10 @@ import br.com.vhstudio.latentjam.music.PlaylistRequest
 import br.com.vhstudio.latentjam.music.PlaylistUpdateRequest
 import br.com.vhstudio.latentjam.music.PreferencesRequest
 import br.com.vhstudio.latentjam.music.TrackDto
+import br.com.vhstudio.latentjam.metadata.MetadataScanRequest
+import br.com.vhstudio.latentjam.metadata.MetadataRefreshRequest
+import br.com.vhstudio.latentjam.metadata.MetadataManualMatchRequest
+import br.com.vhstudio.latentjam.metadata.MetadataQueueResponse
 import br.com.vhstudio.latentjam.security.AuthException
 import br.com.vhstudio.latentjam.security.ChangePasswordRequest
 import br.com.vhstudio.latentjam.security.CreateMemberRequest as OwnerCreateMemberRequest
@@ -149,6 +153,59 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             val favorites = services.userMusic.favorites(user.userId)
             call.respond(services.catalog.tracksForAlbum(name, artist).map { it.dto(it.id in favorites) })
         }
+        get("/artists") {
+            call.authenticated(services)
+            call.respond(services.metadata.repository.artists(call.request.queryParameters["q"], call.pageSize(), call.pageOffset()))
+        }
+        get("/artists/{id}") {
+            call.authenticated(services)
+            call.respond(services.metadata.repository.artist(call.uuidParameter("id")) ?: throw AuthException(404, "Artist not found"))
+        }
+        get("/artists/{id}/albums") {
+            call.authenticated(services)
+            call.respond(services.metadata.repository.artistAlbums(call.uuidParameter("id"), call.pageSize(), call.pageOffset()))
+        }
+        get("/artists/{id}/tracks") {
+            call.authenticated(services)
+            call.respond(services.metadata.repository.artistTracks(call.uuidParameter("id"), call.pageSize(), call.pageOffset()))
+        }
+        get("/albums") {
+            call.authenticated(services)
+            val artistId = call.request.queryParameters["artistId"]?.let { value ->
+                runCatching { java.util.UUID.fromString(value) }.getOrElse { throw AuthException(400, "Invalid artistId") }
+            }
+            call.respond(services.metadata.repository.albums(call.request.queryParameters["q"], artistId, call.pageSize(), call.pageOffset()))
+        }
+        get("/albums/{id}") {
+            call.authenticated(services)
+            call.respond(services.metadata.repository.album(call.uuidParameter("id")) ?: throw AuthException(404, "Album not found"))
+        }
+        get("/albums/{id}/tracks") {
+            call.authenticated(services)
+            val album = services.metadata.repository.album(call.uuidParameter("id")) ?: throw AuthException(404, "Album not found")
+            call.respond(album.localTracks)
+        }
+        get("/tracks/{id}") {
+            val user = call.authenticated(services)
+            val track = services.metadata.repository.track(call.trackId()) ?: throw AuthException(404, "Track not found")
+            call.respond(track.copy(favorite = track.id in services.userMusic.favorites(user.userId)))
+        }
+        get("/metadata/search") {
+            call.authenticated(services)
+            val query = call.request.queryParameters["q"]?.takeIf(String::isNotBlank) ?: throw AuthException(400, "Query is required")
+            call.respond(services.metadata.repository.search(query, call.pageSize(), call.pageOffset()))
+        }
+        get("/artwork/{id}") {
+            call.authenticated(services)
+            val artworkId = call.uuidParameter("id")
+            val etag = call.request.header(HttpHeaders.IfNoneMatch)
+            val response = services.metadata.artworkBytes(artworkId) ?: throw AuthException(404, "Artwork not available")
+            val entityTag = "\"${response.etag}\""
+            call.response.headers.append(HttpHeaders.ETag, entityTag)
+            call.response.headers.append(HttpHeaders.CacheControl, if (response.storageAllowed) "private, max-age=86400" else "private, no-store")
+            if (etag == entityTag || etag == "*") call.respond(HttpStatusCode.NotModified)
+            else call.respondBytes(response.bytes, ContentType.parse(response.mimeType))
+        }
         get("/favorites") {
             val user = call.authenticated(services)
             val tracks = services.catalog.favorites(user.userId, call.request.queryParameters["limit"]?.toIntOrNull() ?: 500, call.request.queryParameters["offset"]?.toIntOrNull() ?: 0)
@@ -280,6 +337,69 @@ internal fun Route.latentJamRoutes(services: AppServices) {
                 val job = services.indexJobs.requestPause() ?: throw AuthException(404, "No active analysis job")
                 call.respond(job)
             }
+            route("/metadata") {
+                get("/status") {
+                    call.owner(services)
+                    call.respond(services.metadata.repository.metadataStatus())
+                }
+                get("/providers") {
+                    call.owner(services)
+                    call.respond(services.metadata.providerStatuses())
+                }
+                get("/unmatched") {
+                    call.owner(services)
+                    call.respond(services.metadata.repository.unmatchedTracks(call.pageSize(), call.pageOffset()))
+                }
+                get("/matches/{entityId}") {
+                    call.owner(services)
+                    val entityId = call.parameters["entityId"]?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+                        ?: throw AuthException(400, "Invalid track ID")
+                    call.respond(services.metadata.repository.candidates(entityId, call.pageSize(), call.pageOffset()))
+                }
+                get("/duplicates") {
+                    call.owner(services)
+                    call.respond(services.metadata.repository.duplicateGroups(call.pageSize()))
+                }
+                post("/artwork/{id}/select") {
+                    call.ownerMutation(services)
+                    val artwork = services.metadata.repository.selectArtwork(call.uuidParameter("id"))
+                        ?: throw AuthException(404, "Artwork not found")
+                    call.respond(artwork)
+                }
+                post("/scan") {
+                    call.ownerMutation(services)
+                    val request = call.receive<MetadataScanRequest>()
+                    if (!services.config.metadata.enabled) throw AuthException(503, "Metadata service is disabled")
+                    val queued = services.metadata.repository.enqueue("ENRICH_TRACK", request.limit ?: 500)
+                    call.respond(HttpStatusCode.Accepted, MetadataQueueResponse(queued, services.metadata.repository.metadataStatus()))
+                }
+                post("/refresh") {
+                    call.ownerMutation(services)
+                    val request = call.receive<MetadataRefreshRequest>()
+                    if (!services.config.metadata.enabled) throw AuthException(503, "Metadata service is disabled")
+                    val queued = if (request.trackIds.isNotEmpty()) services.metadata.repository.enqueueTrackIds(request.trackIds)
+                        else services.metadata.repository.enqueue("REFRESH_TRACK", request.limit ?: 100)
+                    call.respond(HttpStatusCode.Accepted, MetadataQueueResponse(queued, services.metadata.repository.metadataStatus()))
+                }
+                post("/match") {
+                    call.ownerMutation(services)
+                    val request = call.receive<MetadataManualMatchRequest>()
+                    val id = runCatching { java.util.UUID.fromString(request.candidateId) }.getOrElse { throw AuthException(400, "Invalid candidate ID") }
+                    val candidate = services.metadata.repository.candidateById(id) ?: throw AuthException(404, "Candidate not found")
+                    if (!services.metadata.repository.confirmCandidate(id, candidate.trackId)) throw AuthException(409, "Candidate is no longer pending")
+                    call.respond(HttpStatusCode.Accepted, services.metadata.repository.metadataStatus())
+                }
+                post("/pause") {
+                    call.ownerMutation(services)
+                    services.metadata.repository.setPaused(true)
+                    call.respond(services.metadata.repository.metadataStatus())
+                }
+                post("/resume") {
+                    call.ownerMutation(services)
+                    services.metadata.repository.setPaused(false)
+                    call.respond(services.metadata.repository.metadataStatus())
+                }
+            }
         }
     }
 
@@ -289,6 +409,9 @@ internal fun Route.latentJamRoutes(services: AppServices) {
         serveFrontend(call, services.config.webRoot, segments.joinToString("/"))
     }
 }
+
+private fun ApplicationCall.pageSize(): Int = request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 50
+private fun ApplicationCall.pageOffset(): Int = request.queryParameters["offset"]?.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0
 
 private suspend fun ApplicationCall.authenticated(services: AppServices, allowTemporary: Boolean = false): UserSession {
     val user = services.auth.authenticate(request.cookies["lj_access"]) ?: throw AuthException(401, "Authentication required")

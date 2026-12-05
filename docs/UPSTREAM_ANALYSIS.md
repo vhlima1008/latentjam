@@ -104,6 +104,16 @@ O código original declara Apache-2.0 (`LICENSE`, `NOTICE`). O `LICENSE-MODEL.tx
 5. O vetor float32 original é persistido em PostgreSQL/pgvector, mas o ranking e as consultas da SMART continuam pelo motor Kotlin original. A consulta de similaridade e a geração de SMART Queue foram exercitadas com os embeddings gerados no container.
 6. O ambiente implementa autenticação privada, catálogo, streaming HTTP Range e análise assíncrona limitada. Os resultados e limites medidos constam em `docs/MVP_REPORT.md`; as diferenças de resampling e a qualidade de recomendação em bibliotecas musicais reais ainda requerem validação com a coleção do usuário.
 
+## Camada de metadados adicionada ao port
+
+A auditoria dos metadados do cliente indicou que os codecs de tags do módulo `core/library` são úteis como referência, mas o backend já tinha um scanner com FFprobe e IDs de arquivo próprios. A implementação Web mantém esse scanner e amplia sua saída para variantes de tags Picard, identificadores MusicBrainz/ISRC/AcoustID e propriedades técnicas. Não grava tags nos arquivos nem altera `tracks.id`, embeddings, histórico, playlists ou favoritos.
+
+O Music Metadata Service agora é um módulo Ktor independente dos contratos dos provedores. Usa MusicBrainz para identidade, Cover Art Archive para capas, Wikidata e Wikimedia Commons para enriquecimento contextual e imagens com licença/atribuição verificadas. TheAudioDB, Last.fm, Fanart.tv e AcoustID são adaptadores configuráveis, desativados por padrão quando não há configuração explícita. PostgreSQL guarda relacionamentos canônicos, proveniência, resultados de correspondência, artwork permitido, cache e jobs duráveis; o processamento de metadados é separado da fila ONNX.
+
+O MBID de recording não é chave única para arquivos: o ID físico local continua sendo o SHA-256 do caminho relativo, e a duplicidade por gravação confirmada é apenas sinalizada para revisão. Correspondências ambíguas permanecem pendentes. A API entrega DTOs internos e não devolve respostas brutas de provedores; consultas de navegação usam o PostgreSQL e a reprodução não depende de disponibilidade externa.
+
+Estado da validação externa: MusicBrainz retornou HTTP 503 em duas chamadas iniciais e HTTP 200 em consulta posterior. O primeiro candidato textual era de outra edição e foi encaminhado a revisão; com o Recording MBID alinhado ao Release, o worker do backend concluiu o match. Wikidata e Cover Art Archive também tiveram respostas 2xx reais. O Commons retornou uma imagem CC BY-SA com restrição de personalidade e a política a rejeitou corretamente. A imagem CAA foi entregue pelo endpoint autenticado do backend. A implementação, contratos, termos consultados e limitações estão em [`docs/METADATA_ARCHITECTURE.md`](METADATA_ARCHITECTURE.md), [`docs/METADATA_API.md`](METADATA_API.md), [`docs/METADATA_PROVIDERS.md`](METADATA_PROVIDERS.md) e [`docs/METADATA_REPORT.md`](METADATA_REPORT.md).
+
 ## Evidências consultadas
 
 - `settings.gradle.kts`, `gradle/libs.versions.toml` e os `build.gradle.kts` dos módulos.

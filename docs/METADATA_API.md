@@ -1,0 +1,221 @@
+# Music Metadata API
+
+Versão do contrato: MVP atual do LatentJam Web. Todas as rotas abaixo ficam sob `/api`. IDs e nomes nos exemplos são ilustrativos; eles não representam registros garantidos na biblioteca.
+
+## Autenticação e formatos
+
+- `GET` de biblioteca, pesquisa e artwork exigem o cookie `lj_access` emitido por `POST /api/auth/login`.
+- Operações administrativas exigem papel `OWNER`. Membros recebem `403`.
+- `POST` administrativo também exige o cookie CSRF `lj_csrf` no header `X-CSRF-Token`.
+- Access cookie é HttpOnly, dura 15 minutos e é rotacionado por `POST /api/auth/refresh`; refresh cookie dura 30 dias. Cookies usam `SameSite=Strict` e `Secure` quando `APP_ENV=production`.
+- Respostas JSON usam `application/json`. Identificadores de artista/álbum/artwork são UUIDs; ID físico de faixa é SHA-256 hexadecimal de 64 caracteres.
+- Paginação: `limit` padrão 50, intervalo 1–200; `offset` padrão 0, máximo 1.000.000. Ordenação é estável por nome/data e ID.
+- Campos opcionais ausentes são `null`; coleções ausentes são `[]`. Nenhum DTO público contém caminho absoluto do filesystem.
+- Erros têm forma `{"error":"mensagem"}`. Códigos usados: 400 parâmetro/corpo inválido, 401 sem sessão, 403 papel/CSRF/senha temporária, 404 entidade não encontrada, 409 correspondência já revisada, 429 autenticação limitada, 503 serviço de metadados desabilitado.
+
+## Endpoints de leitura
+
+| Método e rota | Acesso | Contrato |
+|---|---|---|
+| `GET /api/artists?q=&limit=&offset=` | usuário autenticado | `ArtistSummary[]` locais |
+| `GET /api/artists/{id}` | usuário autenticado | `ArtistDetails` |
+| `GET /api/artists/{id}/albums?limit=&offset=` | usuário autenticado | álbuns locais do artista |
+| `GET /api/artists/{id}/tracks?limit=&offset=` | usuário autenticado | faixas locais disponíveis |
+| `GET /api/albums?q=&artistId=&limit=&offset=` | usuário autenticado | `AlbumSummary[]` com faixa local disponível |
+| `GET /api/albums/{id}` | usuário autenticado | `AlbumDetails`, incluindo catálogo oficial e biblioteca local separados |
+| `GET /api/albums/{id}/tracks` | usuário autenticado | somente faixas locais disponíveis |
+| `GET /api/tracks/{id}` | usuário autenticado | `TrackDetails` completo e favorito individual |
+| `GET /api/metadata/search?q=&limit=&offset=` | usuário autenticado | pesquisa local agrupada por artista, álbum e faixa |
+| `GET /api/artwork/{id}` | usuário autenticado | bytes da imagem; `ETag`, `Content-Type` e cache privado |
+
+`GET /api/library/tracks` continua retornando faixas leves (`TrackSummary`) e tem duas formas de consulta:
+
+- `GET /api/library/tracks?q=&limit=&offset=` retorna a busca paginada existente.
+- `GET /api/library/tracks?ids=<sha256>,<sha256>,...` hidrata IDs físicos SHA-256 (64 caracteres hexadecimais) separados por vírgula. Aceita até 500 IDs distintos e devolve cada faixa uma vez, em ordem estável de título e ID. Use essa variante para hidratar `TrackDetails.id` vindo de `/api/artists/{id}/tracks` ou `/api/albums/{id}/tracks`.
+
+O campo `available=false` pode aparecer em endpoints históricos; uma faixa assim não é reproduzível. Os dados de catálogo externo só aparecem quando vinculados a uma entidade local. `officialTracks` nunca implica que a faixa esteja disponível localmente; veja `availableLocally` e `localTrackId`.
+
+O endpoint de imagem responde diretamente com bytes, não JSON. Use o `artwork.url` do DTO. Para fontes armazenadas localmente o servidor envia `Cache-Control: private, max-age=86400`; fontes remotas que não podem ser armazenadas usam `private, no-store`. `If-None-Match` pode receber `304`.
+
+## Administração (Owner)
+
+| Método e rota | Corpo / resposta |
+|---|---|
+| `GET /api/admin/metadata/status` | `MetadataStatus` |
+| `GET /api/admin/metadata/providers` | `MetadataProviderStatus[]` |
+| `GET /api/admin/metadata/unmatched?limit=&offset=` | faixas locais sem match, falhas ou revisão |
+| `GET /api/admin/metadata/matches/{trackId}?limit=&offset=` | candidatos pendentes; `trackId` é o SHA-256 da faixa |
+| `GET /api/admin/metadata/duplicates?limit=` | grupos por Recording MBID confirmado; somente leitura |
+| `POST /api/admin/metadata/artwork/{id}/select` | marca uma imagem já cadastrada como seleção manual |
+| `POST /api/admin/metadata/scan` | `{"limit":500}` opcional; enfileira faixas sem correspondência |
+| `POST /api/admin/metadata/refresh` | `{"trackIds":["<64 hex>"],"limit":100}`; IDs têm prioridade sobre `limit` |
+| `POST /api/admin/metadata/match` | `{"candidateId":"<UUID>"}` confirma candidato pendente |
+| `POST /api/admin/metadata/pause` | pausa novas aquisições pelo worker |
+| `POST /api/admin/metadata/resume` | retoma o worker |
+
+`metadata/scan` apenas coloca faixas já catalogadas na fila de enriquecimento. Para descobrir novas faixas sincronizadas pelo Syncthing, o Owner inicia o scanner existente em `POST /api/admin/index`; essa operação também pode iniciar a análise acústica conforme seu estado. `metadata/refresh` é uma fila durável independente da fila ONNX.
+
+A seleção manual recebe somente um UUID de artwork já conhecido pelo servidor; não aceita URL ou caminho. Ela fica acima das capas locais e imagens externas na ordenação, e sua proveniência é `OWNER`.
+
+Corpos administrativos de escrita exigem `Content-Type: application/json`, sessão OWNER e `X-CSRF-Token` igual ao cookie CSRF. Os endpoints retornam `202 Accepted` para operações de fila e `200` para estado/controle.
+
+## DTOs efetivos
+
+### ArtistSummary
+
+```json
+{
+  "id": "a7a1ce10-3aaf-5a57-94f4-1c5b2279a1a7",
+  "name": "Björk",
+  "sortName": "Björk",
+  "artistType": "Person",
+  "musicbrainzId": "a3e4f5de-2d5b-4c24-a3c5-6c5848f94a73",
+  "wikidataId": "Q43475",
+  "artwork": {
+    "id": "06304ce8-0a60-54ec-88f3-6097db9f8b07",
+    "url": "/api/artwork/06304ce8-0a60-54ec-88f3-6097db9f8b07",
+    "type": "PHOTO",
+    "provider": "WIKIMEDIA_COMMONS",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Example.jpg",
+    "creator": "Example author",
+    "attribution": "Example author, CC BY-SA 4.0",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "mimeType": "image/jpeg",
+"width": 640,
+    "height": 480,
+    "storageAllowed": true,
+    "selectedManually": false
+  },
+  "localAlbumCount": 4,
+  "localTrackCount": 32,
+  "metadataStatus": "MATCHED"
+}
+```
+
+### ArtistDetails
+
+```json
+{
+  "id": "a7a1ce10-3aaf-5a57-94f4-1c5b2279a1a7",
+  "name": "Björk",
+  "sortName": "Björk",
+  "aliases": ["Bjork"],
+  "members": [],
+  "artistType": "Person",
+  "country": "Iceland",
+  "area": "Reykjavík",
+  "beginDate": "1965-11-21",
+  "endDate": null,
+  "description": null,
+  "genres": ["Art pop"],
+  "website": "https://example.invalid/",
+  "musicbrainzId": "a3e4f5de-2d5b-4c24-a3c5-6c5848f94a73",
+  "wikidataId": "Q43475",
+  "externalLinks": [{"provider":"MUSICBRAINZ","url":"https://musicbrainz.org/artist/a3e4f5de-2d5b-4c24-a3c5-6c5848f94a73","label":null}],
+  "artwork": null,
+  "albums": [],
+  "localTrackCount": 32,
+  "metadataStatus": "MATCHED",
+  "updatedAt": "2026-12-05T12:00:00Z",
+  "sources": []
+}
+```
+
+### AlbumSummary
+
+```json
+{
+  "id":"de1546de-6dbd-5dbb-99bd-b3c436ac43ba",
+  "title":"Example Album",
+  "artistId":"a7a1ce10-3aaf-5a57-94f4-1c5b2279a1a7",
+  "artistName":"Björk",
+  "releaseType":"Album",
+  "releaseDate":"1997-09-22",
+  "year":1997,
+  "musicbrainzReleaseId":"e0d2f611-e448-4a8f-b9de-b4c5e48e2cf0",
+  "musicbrainzReleaseGroupId":"7b8cfc2c-343a-3d20-9e0d-7b54dbcb8bc8",
+  "artwork":null,
+  "localTrackCount":10,
+  "officialTrackCount":10,
+  "metadataStatus":"MATCHED"
+}
+```
+
+### AlbumDetails
+
+```json
+{
+  "id":"de1546de-6dbd-5dbb-99bd-b3c436ac43ba","title":"Example Album",
+  "artistId":"a7a1ce10-3aaf-5a57-94f4-1c5b2279a1a7","artistName":"Björk","artistCredit":"Björk",
+  "credits":[{"artistId":"a7a1ce10-3aaf-5a57-94f4-1c5b2279a1a7","name":"Björk","role":"ARTIST","position":0,"joinPhrase":null}],
+  "releaseType":"Album","secondaryTypes":[],"releaseDate":"1997-09-22","originalReleaseDate":"1997-09-22",
+  "country":"GB","labels":["Example Records"],"barcode":null,"catalogNumber":null,"genres":["Art pop"],"description":null,
+  "musicbrainzReleaseId":"e0d2f611-e448-4a8f-b9de-b4c5e48e2cf0","musicbrainzReleaseGroupId":"7b8cfc2c-343a-3d20-9e0d-7b54dbcb8bc8",
+  "artwork":null,"backCover":null,"mediumCount":1,"officialTrackCount":10,"localTrackCount":1,"localDurationMs":215000,
+  "localTracks":[],
+  "officialTracks":[{"mediumNumber":1,"trackNumber":1,"position":1,"title":"Example Song","durationMs":215000,"recordingMbid":"c768a87e-5fa3-47f7-9f4e-d4b8529f8c15","releaseTrackMbid":"5a1bb28d-5b68-4ee5-bbd3-c0f21311ba1a","artistCredit":"Björk","localTrackId":null,"availableLocally":false}],
+  "metadataStatus":"MATCHED","updatedAt":"2026-12-05T12:00:00Z","sources":[]
+}
+```
+
+`localTracks` contain the locally playable `TrackDetails` DTOs. The example is empty only to keep this contract example compact; in a real response a locally cataloged edition is listed there independently of `officialTracks`.
+
+### TrackSummary (`GET /api/library/tracks`)
+
+Exemplo de hidratação de duas faixas locais: `GET /api/library/tracks?ids=aaaaaaaa...aaaaaaaa,bbbbbbbb...bbbbbbbb`.
+
+```json
+{
+  "id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Example Song","artist":"Björk",
+  "album":"Example Album","albumArtist":"Björk","genre":"Art pop","year":1997,"trackNumber":1,"discNumber":1,
+  "durationMs":215000,"mimeType":"audio/flac","coverUrl":"/api/tracks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cover",
+  "audioUrl":"/api/tracks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/audio","favorite":false,"available":true
+}
+```
+
+### TrackDetails
+
+```json
+{
+  "id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Example Song","artist":"Björk","album":"Example Album","albumArtist":"Björk",
+  "genres":["Art pop"],"composers":[],"releaseDate":"1997-09-22","originalReleaseDate":"1997-09-22","trackNumber":1,"totalTracks":10,"discNumber":1,"totalDiscs":1,
+  "durationMs":215000,"referenceDurationMs":215000,"format":"FLAC","codec":"FLAC","bitrate":900000,"sampleRate":44100,"bitDepth":16,"channels":2,
+  "replaygainTrackGain":null,"replaygainTrackPeak":null,"musicbrainzReleaseTrackId":"5a1bb28d-5b68-4ee5-bbd3-c0f21311ba1a",
+  "musicbrainzRecordingId":"c768a87e-5fa3-47f7-9f4e-d4b8529f8c15","musicbrainzReleaseId":"e0d2f611-e448-4a8f-b9de-b4c5e48e2cf0",
+  "musicbrainzReleaseGroupId":"7b8cfc2c-343a-3d20-9e0d-7b54dbcb8bc8","workMbids":[],"isrcs":[],"acoustidId":null,"embeddingAvailable":true,"available":true,
+  "artwork":null,"metadataStatus":"MATCHED","matchScore":1.0,"matchMethod":"RECORDING_MBID","favorite":false,"credits":[],"sources":[]
+}
+```
+
+### Artwork e proveniência
+
+`Artwork` é o objeto `artwork` dos exemplos acima. `type` é um de `COVER`, `BACK_COVER`, `PHOTO`, `BANNER`, `BACKGROUND`, `THUMBNAIL` ou `PLACEHOLDER`; `storageAllowed` informa a política registrada para a imagem; `selectedManually` indica prioridade Owner. `sourceUrl`, `creator`, `attribution`, `license` e `licenseUrl` podem ser nulos.
+
+```json
+{"field":"artwork","provider":"WIKIMEDIA_COMMONS","externalId":"File:Example.jpg","sourceUrl":"https://commons.wikimedia.org/wiki/File:Example.jpg","confidence":1.0,"license":"CC BY-SA 4.0","attribution":"Example author","storageAllowed":true,"verified":true,"fetchedAt":"2026-12-05T12:00:00Z"}
+```
+
+## DTOs administrativos
+
+### MetadataStatus
+
+```json
+{"tracksTotal":1661,"tracksMatched":0,"tracksNeedsReview":0,"tracksUnmatched":1661,"artistsTotal":0,"artistsEnriched":0,"artistsWithoutArtwork":0,"albumsTotal":0,"albumsEnriched":0,"albumsWithoutArtwork":0,"queued":0,"running":0,"completed":0,"failed":0,"pendingCandidates":0,"paused":false,"lastUpdatedAt":null,"lastSyncAt":null}
+```
+
+Os números do exemplo são ilustrativos da estrutura, não dados atuais. A implementação conta apenas arquivos disponíveis na biblioteca para totais locais.
+
+### MetadataMatchCandidate
+
+```json
+{"id":"f1690bf6-620c-4bb8-8527-84d2b03d99d7","trackId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","provider":"MUSICBRAINZ","externalId":"c768a87e-5fa3-47f7-9f4e-d4b8529f8c15","score":0.94,"method":"ISRC","evidence":{"title":"1.000","artist":"0.960","duration":"0.980"},"state":"PENDING"}
+```
+
+### MetadataProviderStatus
+
+```json
+{"provider":"MUSICBRAINZ","enabled":true,"configured":true,"status":"AVAILABLE","requestCount":0,"rateLimitCount":0,"lastSuccessAt":null,"lastErrorAt":null,"lastError":null}
+```
+
+Estados de correspondência: `MATCHED`, `NEEDS_REVIEW`, `UNMATCHED`, `FAILED`, `PENDING`. Estados do provedor: `DISABLED`, `NEEDS_CONFIGURATION`, `AVAILABLE`, `DEGRADED`.

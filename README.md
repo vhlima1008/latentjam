@@ -42,6 +42,17 @@ acoustic recommendations, SMART Queue, a persistent player, queue editing and We
 An Owner can create family accounts, reset member passwords, start or pause library analysis and
 follow indexing progress. There is no public signup or Owner creation endpoint.
 
+The metadata module reads Picard-style MusicBrainz tags and FFprobe properties, resolves identities
+through MusicBrainz and optionally enriches artists through Wikidata and licensed Commons images.
+Cover Art Archive images remain remote because the archive states they are copyrighted by their
+respective owners. Metadata enrichment has its own persistent queue and never blocks playback. The
+worker defaults to one task, while automatic library-wide enrichment defaults off; the Owner can
+queue metadata work from the admin API. No listening history, favorites, playlists, usernames, local
+paths or full audio files are sent to providers. Optional providers remain off until configured.
+See [`docs/METADATA_API.md`](docs/METADATA_API.md) for frontend contracts,
+[`docs/METADATA_PROVIDERS.md`](docs/METADATA_PROVIDERS.md) for provider conditions, and
+[`docs/METADATA_ARCHITECTURE.md`](docs/METADATA_ARCHITECTURE.md) for persistence and data flow.
+
 ### Local Docker run
 
 Requirements: Docker Engine and Docker Compose v2, `openssl`, and a directory containing music files.
@@ -130,6 +141,8 @@ docker compose exec -T database pg_dump -U latentjam -d latentjam > latentjam.sq
 
 For the architecture audit and validated MVP status, see
 [`docs/UPSTREAM_ANALYSIS.md`](docs/UPSTREAM_ANALYSIS.md) and [`docs/MVP_REPORT.md`](docs/MVP_REPORT.md).
+Metadata implementation and validation results are recorded in
+[`docs/METADATA_REPORT.md`](docs/METADATA_REPORT.md).
 This Web MVP does not publish images, change DNS, or deploy to production.
 
 ---

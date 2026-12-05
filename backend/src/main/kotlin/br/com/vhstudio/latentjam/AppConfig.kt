@@ -18,6 +18,7 @@ internal data class AppConfig(
     val secureCookies: Boolean,
     val indexBatchSize: Int,
     val webRoot: Path,
+    val metadata: MetadataConfig,
 ) {
     companion object {
         fun fromEnvironment(): AppConfig {
@@ -39,6 +40,72 @@ internal data class AppConfig(
                 secureCookies = System.getenv("APP_ENV") == "production",
                 indexBatchSize = System.getenv("ANALYSIS_BATCH_SIZE")?.toIntOrNull()?.coerceIn(1, 32) ?: 4,
                 webRoot = Path.of(System.getenv("WEB_ROOT")?.takeIf(String::isNotBlank) ?: "/opt/latentjam/www").normalize().toAbsolutePath(),
+                metadata = MetadataConfig.fromEnvironment(),
+            )
+        }
+    }
+}
+
+internal data class MetadataConfig(
+    val enabled: Boolean,
+    val musicBrainzEnabled: Boolean,
+    val musicBrainzUserAgent: String,
+    val coverArtArchiveEnabled: Boolean,
+    val wikidataEnabled: Boolean,
+    val wikimediaCommonsEnabled: Boolean,
+    val audioDbEnabled: Boolean,
+    val audioDbApiKey: String?,
+    val lastFmEnabled: Boolean,
+    val lastFmApiKey: String?,
+    val fanartEnabled: Boolean,
+    val fanartApiKey: String?,
+    val acoustIdEnabled: Boolean,
+    val acoustIdApiKey: String?,
+    val acoustIdUserKey: String?,
+    val workerConcurrency: Int,
+    val cachePath: Path,
+    val language: String,
+    val autoEnrich: Boolean,
+    val requestTimeoutSeconds: Long,
+) {
+    val musicBrainzConfigured: Boolean get() = MUSICBRAINZ_USER_AGENT.matches(musicBrainzUserAgent)
+    val audioDbConfigured: Boolean get() = !audioDbApiKey.isNullOrBlank()
+    val lastFmConfigured: Boolean get() = !lastFmApiKey.isNullOrBlank()
+    val fanartConfigured: Boolean get() = !fanartApiKey.isNullOrBlank()
+    val acoustIdConfigured: Boolean get() = !acoustIdApiKey.isNullOrBlank() && !acoustIdUserKey.isNullOrBlank()
+
+    companion object {
+        private fun bool(name: String, default: Boolean): Boolean = System.getenv(name)?.trim()?.lowercase() in setOf("1", "true", "yes", "on")
+            || (System.getenv(name) == null && default)
+
+        private val MUSICBRAINZ_USER_AGENT = Regex("^[A-Za-z0-9][A-Za-z0-9._/-]*/[A-Za-z0-9][A-Za-z0-9.+_-]* \\(https?://[^\\s)]+\\)$")
+
+        private fun text(name: String): String? = System.getenv(name)?.trim()?.takeIf(String::isNotEmpty)
+
+        fun fromEnvironment(): MetadataConfig {
+            val timeout = System.getenv("METADATA_REQUEST_TIMEOUT_SECONDS")?.toLongOrNull()?.coerceIn(3, 60) ?: 15L
+            return MetadataConfig(
+                enabled = bool("METADATA_ENABLED", true),
+                musicBrainzEnabled = bool("METADATA_MUSICBRAINZ_ENABLED", true),
+                musicBrainzUserAgent = text("METADATA_MUSICBRAINZ_USER_AGENT")
+                    ?: "LatentJamWeb/0.1.0 (https://github.com/Nikita-sud/latentjam)",
+                coverArtArchiveEnabled = bool("METADATA_COVER_ART_ARCHIVE_ENABLED", true),
+                wikidataEnabled = bool("METADATA_WIKIDATA_ENABLED", true),
+                wikimediaCommonsEnabled = bool("METADATA_WIKIMEDIA_COMMONS_ENABLED", true),
+                audioDbEnabled = bool("METADATA_AUDIODB_ENABLED", false),
+                audioDbApiKey = text("METADATA_AUDIODB_API_KEY"),
+                lastFmEnabled = bool("METADATA_LASTFM_ENABLED", false),
+                lastFmApiKey = text("METADATA_LASTFM_API_KEY"),
+                fanartEnabled = bool("METADATA_FANART_ENABLED", false),
+                fanartApiKey = text("METADATA_FANART_API_KEY"),
+                acoustIdEnabled = bool("METADATA_ACOUSTID_ENABLED", false),
+                acoustIdApiKey = text("METADATA_ACOUSTID_API_KEY"),
+                acoustIdUserKey = text("METADATA_ACOUSTID_USER_KEY"),
+                workerConcurrency = System.getenv("METADATA_WORKER_CONCURRENCY")?.toIntOrNull()?.coerceIn(1, 2) ?: 1,
+                cachePath = Path.of(text("METADATA_CACHE_PATH") ?: "/data/metadata/artwork").toAbsolutePath().normalize(),
+                language = text("METADATA_LANGUAGE") ?: "pt-BR",
+                autoEnrich = bool("METADATA_AUTO_ENRICH", false),
+                requestTimeoutSeconds = timeout,
             )
         }
     }

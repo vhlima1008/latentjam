@@ -5,10 +5,16 @@
 package br.com.vhstudio.latentjam.music
 
 import br.com.vhstudio.latentjam.AppConfig
+import br.com.vhstudio.latentjam.metadata.LocalTrackMetadata
+import br.com.vhstudio.latentjam.metadata.MetadataNormalizer
 import io.github.nikitasud.latentjam.smart.TrackDescriptor
 import io.github.nikitasud.latentjam.smart.TrackId
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
@@ -38,6 +44,7 @@ internal data class TrackDto(
     val coverUrl: String?,
     val audioUrl: String,
     val favorite: Boolean = false,
+    val available: Boolean = true,
 )
 
 @Serializable
@@ -70,6 +77,9 @@ internal data class TrackRecord(
     val modifiedMs: Long,
     val sourceRevision: String,
     val coverAvailable: Boolean,
+    val localMetadata: LocalTrackMetadata = LocalTrackMetadata(),
+    val localMetadataScanned: Boolean = false,
+    val available: Boolean = true,
 ) {
     fun descriptor(root: Path): TrackDescriptor = TrackDescriptor(
         id = TrackId(id),
@@ -104,12 +114,14 @@ internal data class TrackRecord(
         coverUrl = if (coverAvailable) "/api/tracks/$id/cover" else null,
         audioUrl = "/api/tracks/$id/audio",
         favorite = favorite,
+        available = available,
     )
 }
 
 internal data class LibraryScanReport(val discovered: Int, val changed: Int, val unreadable: Int)
 
 internal class CatalogRepository(private val dataSource: DataSource) {
+    private val metadataJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
     fun allAvailable(): List<TrackRecord> = dataSource.connection.use { connection ->
         connection.prepareStatement("SELECT * FROM tracks WHERE available ORDER BY lower(title), id").use { statement ->
             statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.track()) } }
@@ -153,7 +165,7 @@ internal class CatalogRepository(private val dataSource: DataSource) {
         return dataSource.connection.use { connection ->
             val values = connection.createArrayOf("text", requested.toTypedArray())
             try {
-                connection.prepareStatement("SELECT * FROM tracks WHERE available AND id = ANY (?) ORDER BY lower(title), id").use { statement ->
+                connection.prepareStatement("SELECT * FROM tracks WHERE id = ANY (?) ORDER BY lower(title), id").use { statement ->
                     statement.setArray(1, values)
                     statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.track()) } }
                 }
@@ -194,14 +206,15 @@ internal class CatalogRepository(private val dataSource: DataSource) {
                 connection.prepareStatement(
                     """INSERT INTO tracks(id, relative_path, title, artist, album, album_artist, genre, year, track_number,
                        disc_number, duration_ms, mime_type, extension, file_size, modified_ms, source_revision, cover_available,
-                       available, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, now())
+                       local_metadata, local_metadata_scanned, available, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, TRUE, now())
                        ON CONFLICT(id) DO UPDATE SET relative_path = EXCLUDED.relative_path, title = EXCLUDED.title,
                        artist = EXCLUDED.artist, album = EXCLUDED.album, album_artist = EXCLUDED.album_artist,
                        genre = EXCLUDED.genre, year = EXCLUDED.year, track_number = EXCLUDED.track_number,
                        disc_number = EXCLUDED.disc_number, duration_ms = EXCLUDED.duration_ms, mime_type = EXCLUDED.mime_type,
                        extension = EXCLUDED.extension, file_size = EXCLUDED.file_size, modified_ms = EXCLUDED.modified_ms,
                        source_revision = EXCLUDED.source_revision, cover_available = EXCLUDED.cover_available,
+                       local_metadata = EXCLUDED.local_metadata, local_metadata_scanned = EXCLUDED.local_metadata_scanned,
                        available = TRUE, updated_at = now()""",
                 ).use { statement ->
                     records.forEach { track ->
@@ -222,6 +235,8 @@ internal class CatalogRepository(private val dataSource: DataSource) {
                         statement.setLong(15, track.modifiedMs)
                         statement.setString(16, track.sourceRevision)
                         statement.setBoolean(17, track.coverAvailable)
+                        statement.setString(18, metadataJson.encodeToString(LocalTrackMetadata.serializer(), track.localMetadata))
+                        statement.setBoolean(19, track.localMetadataScanned)
                         statement.addBatch()
                     }
                     statement.executeBatch()
@@ -293,6 +308,10 @@ internal class CatalogRepository(private val dataSource: DataSource) {
         durationMs = getObject("duration_ms")?.let { getLong("duration_ms") }, mimeType = getString("mime_type"),
         extension = getString("extension"), fileSize = getLong("file_size"), modifiedMs = getLong("modified_ms"),
         sourceRevision = getString("source_revision"), coverAvailable = getBoolean("cover_available"),
+        localMetadata = runCatching { metadataJson.decodeFromString(LocalTrackMetadata.serializer(), getString("local_metadata")) }
+            .getOrDefault(LocalTrackMetadata()),
+        localMetadataScanned = getBoolean("local_metadata_scanned"),
+        available = getBoolean("available"),
     )
 
     private fun likePattern(text: String): String = "%" + text.lowercase().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -321,7 +340,7 @@ internal class LibraryScanner(
                 val size = attributes.size()
                 val modified = attributes.lastModifiedTime().toMillis()
                 val previous = existing[relative]
-                if (previous != null && previous.fileSize == size && previous.modifiedMs == modified) {
+                if (previous != null && previous.fileSize == size && previous.modifiedMs == modified && previous.localMetadataScanned) {
                     records += previous.copy(sourceRevision = revision(size, modified))
                 } else {
                     changed++
@@ -334,6 +353,7 @@ internal class LibraryScanner(
                         modifiedMs = modified,
                         sourceRevision = revision(size, modified),
                         coverAvailable = false,
+                        localMetadataScanned = false,
                     ) ?: fallbackRecord(file, relative, size, modified)
                 }
             } catch (_: Exception) {
@@ -378,6 +398,8 @@ internal class LibraryScanner(
             discNumber = discNumber?.takeIf { it > 0 }, durationMs = durationMs?.takeIf { it > 0 },
             mimeType = mimeType(extension), extension = extension, fileSize = size, modifiedMs = modified,
             sourceRevision = revision(size, modified), coverAvailable = hasCover,
+            localMetadata = localMetadata,
+            localMetadataScanned = true,
         )
     }
 
@@ -421,13 +443,14 @@ private fun Path.extensionLower(): String = fileName.toString().substringAfterLa
 private fun trackId(relativePath: String): String = MessageDigest.getInstance("SHA-256")
     .digest(relativePath.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-private object Ffprobe {
+internal object Ffprobe {
     private val json = Json { ignoreUnknownKeys = true }
     private const val MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 
     data class Metadata(
         val title: String?, val artist: String?, val album: String?, val albumArtist: String?, val genre: String?,
         val year: Int?, val trackNumber: Int?, val discNumber: Int?, val durationMs: Long?, val hasCover: Boolean,
+        val localMetadata: LocalTrackMetadata,
     )
 
     fun inspect(path: Path): Metadata {
@@ -435,7 +458,7 @@ private object Ffprobe {
         val process = ProcessBuilder(
             System.getenv("FFPROBE_BIN")?.takeIf(String::isNotBlank) ?: "ffprobe",
             "-v", "error", "-show_entries",
-            "format=duration:format_tags=title,artist,album,album_artist,albumartist,genre,date,year,track,disc:stream=codec_type:stream_tags=title,artist,album,album_artist,albumartist,genre,date,year,track,disc:stream_disposition=attached_pic",
+            "format=duration,bit_rate:format_tags:stream=codec_type,codec_name,bit_rate,sample_rate,bits_per_raw_sample,bits_per_sample,channels,duration:stream_tags:stream_disposition=attached_pic",
             "-of", "json", path.toString(),
         ).redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start()
         try {
@@ -448,11 +471,54 @@ private object Ffprobe {
             val format = root["format"]?.jsonObject
             val formatTags = format?.get("tags")?.jsonObject
             val streams = root["streams"]?.let { it as? kotlinx.serialization.json.JsonArray }.orEmpty()
-            val streamTags = streams.firstNotNullOfOrNull { it.jsonObject["tags"]?.jsonObject }
-            fun tag(vararg keys: String): String? = (keys.asSequence().mapNotNull { key ->
-                formatTags?.entries?.firstOrNull { it.key.equals(key, true) }?.value?.jsonPrimitive?.content
-                    ?: streamTags?.entries?.firstOrNull { it.key.equals(key, true) }?.value?.jsonPrimitive?.content
-            }).firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
+            val audioStream = streams.firstOrNull { it.jsonObject["codec_type"]?.jsonPrimitive?.content == "audio" }?.jsonObject
+            val streamTags = audioStream?.get("tags")?.jsonObject
+            fun string(element: JsonElement?): String? = when (element) {
+                null, JsonNull -> null
+                is JsonArray -> element.joinToString(";") { it.jsonPrimitive.content }
+                else -> runCatching { element.jsonPrimitive.content }.getOrElse { element.toString() }
+            }
+            fun lookup(tags: kotlinx.serialization.json.JsonObject?, key: String): String? = tags?.entries
+                ?.firstOrNull { it.key.equals(key, true) }?.value?.let(::string)
+            val rawTags = linkedMapOf<String, String>()
+            (formatTags.orEmpty().entries + streamTags.orEmpty().entries).forEach { (key, value) ->
+                string(value)?.let { rawTags.putIfAbsent(key.trim().lowercase(Locale.ROOT), it.trim()) }
+            }
+            fun tag(vararg keys: String): String? = keys.asSequence().mapNotNull { key -> lookup(formatTags, key) ?: lookup(streamTags, key) }
+                .firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
+            fun multi(vararg keys: String): List<String> = keys.asSequence().mapNotNull { key -> tag(key) }.flatMap { MetadataNormalizer.splitValues(it).asSequence() }.distinct().toList()
+            val trackValue = tag("track", "tracknumber", "track_number")
+            val discValue = tag("disc", "discnumber", "disc_number")
+            val date = tag("date", "year", "originaldate", "original_date")
+            val streamBitrate = audioStream?.get("bit_rate")?.let(::string)?.toIntOrNull()
+            val formatBitrate = format?.get("bit_rate")?.let(::string)?.toIntOrNull()
+            val local = LocalTrackMetadata(
+                releaseTrackMbid = MetadataNormalizer.validMbid(tag("musicbrainz_releasetrackid", "musicbrainz_release_track_id", "musicbrainz_trackid")),
+                recordingMbid = MetadataNormalizer.validMbid(tag("musicbrainz_recordingid", "musicbrainz_recording_id")),
+                releaseMbid = MetadataNormalizer.validMbid(tag("musicbrainz_albumid", "musicbrainz_releaseid", "musicbrainz_release_id")),
+                releaseGroupMbid = MetadataNormalizer.validMbid(tag("musicbrainz_releasegroupid", "musicbrainz_releasegroup_id", "musicbrainz_release_group_id")),
+                artistMbids = multi("musicbrainz_artistid", "musicbrainz_artist_id").mapNotNull(MetadataNormalizer::validMbid),
+                albumArtistMbids = multi("musicbrainz_albumartistid", "musicbrainz_album_artist_id").mapNotNull(MetadataNormalizer::validMbid),
+                workMbids = multi("musicbrainz_workid", "musicbrainz_work_id").mapNotNull(MetadataNormalizer::validMbid),
+                isrcs = multi("isrc", "isrcs", "tsrc").mapNotNull(MetadataNormalizer::validIsrc),
+                acoustidId = tag("acoustid_id", "acoustidid"),
+                acoustidFingerprint = tag("acoustid_fingerprint", "acoustidfingerprint"),
+                composer = multi("composer", "composers", "tcom"),
+                genres = multi("genre", "genres").distinctBy(MetadataNormalizer::key),
+                releaseDate = MetadataNormalizer.partialDate(date),
+                originalReleaseDate = MetadataNormalizer.partialDate(tag("originaldate", "original_date", "originalyear")),
+                totalTracks = trackValue?.substringAfter('/', "")?.toIntOrNull()?.takeIf { it > 0 },
+                totalDiscs = discValue?.substringAfter('/', "")?.toIntOrNull()?.takeIf { it > 0 },
+                replaygainTrackGain = tag("replaygain_track_gain", "replaygain_trackgain"),
+                replaygainTrackPeak = tag("replaygain_track_peak", "replaygain_trackpeak"),
+                codec = audioStream?.get("codec_name")?.let(::string),
+                bitrate = (streamBitrate ?: formatBitrate)?.takeIf { it > 0 },
+                sampleRate = audioStream?.get("sample_rate")?.let(::string)?.toIntOrNull()?.takeIf { it > 0 },
+                bitDepth = (audioStream?.get("bits_per_raw_sample")?.let(::string)?.toIntOrNull()
+                    ?: audioStream?.get("bits_per_sample")?.let(::string)?.toIntOrNull())?.takeIf { it > 0 },
+                channels = audioStream?.get("channels")?.let(::string)?.toIntOrNull()?.takeIf { it > 0 },
+                rawTags = rawTags.toMap(),
+            )
             val duration = format?.get("duration")?.jsonPrimitive?.content?.toDoubleOrNull()
             val attached = streams.any { stream ->
                 stream.jsonObject["disposition"]?.jsonObject?.entries?.firstOrNull { it.key == "attached_pic" }
@@ -461,15 +527,17 @@ private object Ffprobe {
             return Metadata(
                 title = tag("title"), artist = tag("artist"), album = tag("album"),
                 albumArtist = tag("album_artist", "albumartist", "album artist"), genre = tag("genre"),
-                year = (tag("date", "year")?.take(4))?.toIntOrNull(),
-                trackNumber = tag("track", "tracknumber")?.substringBefore('/')?.toIntOrNull(),
-                discNumber = tag("disc", "discnumber")?.substringBefore('/')?.toIntOrNull(),
+                year = MetadataNormalizer.year(date),
+                trackNumber = trackValue?.substringBefore('/')?.toIntOrNull(),
+                discNumber = discValue?.substringBefore('/')?.toIntOrNull(),
                 durationMs = duration?.takeIf(Double::isFinite)?.let { (it * 1000).toLong() },
                 hasCover = attached,
+                localMetadata = local,
             )
         } finally {
             if (process.isAlive) process.destroyForcibly()
             Files.deleteIfExists(output)
         }
     }
+
 }

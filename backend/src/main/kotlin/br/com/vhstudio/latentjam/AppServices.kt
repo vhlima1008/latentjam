@@ -9,6 +9,7 @@ import br.com.vhstudio.latentjam.music.IndexJobManager
 import br.com.vhstudio.latentjam.music.LibraryScanner
 import br.com.vhstudio.latentjam.music.PostgresIndexStore
 import br.com.vhstudio.latentjam.music.UserMusicRepository
+import br.com.vhstudio.latentjam.metadata.MetadataService
 import br.com.vhstudio.latentjam.security.AuthService
 import io.github.nikitasud.latentjam.smart.AUDIO_MODEL_VERSION
 import io.github.nikitasud.latentjam.smart.IndexStore
@@ -43,6 +44,7 @@ internal class AppServices(val config: AppConfig) : AutoCloseable {
     private val koinApplication: KoinApplication
     val engine: SimilarityEngine
     val indexJobs: IndexJobManager
+    val metadata: MetadataService
     private val initialized = AtomicBoolean(false)
 
     init {
@@ -82,7 +84,10 @@ internal class AppServices(val config: AppConfig) : AutoCloseable {
             )
         }
         engine = koinApplication.koin.get()
-        indexJobs = IndexJobManager(config, dataSource, catalog, scanner, engine, scope)
+        metadata = MetadataService(config.metadata, dataSource, catalog, scanner, scope)
+        metadata.repository.syncLocalCatalog(catalog.allAvailable())
+        indexJobs = IndexJobManager(config, dataSource, catalog, scanner, engine, scope, metadata.repository)
+        metadata.start()
         scope.launch {
             runCatching { engine.initialize().getOrThrow() }
                 .onSuccess { initialized.set(true) }
