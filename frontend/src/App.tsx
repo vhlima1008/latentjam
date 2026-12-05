@@ -691,10 +691,6 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         <SectionHeading title="Músicas da biblioteca" action={<Button variant="ghost" onClick={() => navigate("tracks")}>Todas as músicas <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         {rows(tracks.slice(0, 5), "FOR_YOU", true)}
       </section>}
-      {recentHistoryTracks.length > 0 && <section className="home-section">
-        <SectionHeading title="Ouvir novamente" action={<Button variant="ghost" onClick={() => navigate("history")}>Ver histórico <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-        {rows(recentHistoryTracks.slice(0, 5).map(({ track }) => track), "FOR_YOU", true)}
-      </section>}
       {playlists.length > 0 && <section className="home-section">
         <SectionHeading title="Suas playlists" action={<Button variant="ghost" onClick={() => navigate("playlists")}>Ver playlists <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         <div className="horizontal-collection-row">{playlists.slice(0, 6).map((playlist) => <button className="home-playlist-tile" key={playlist.id} onClick={() => playlist.tracks.length ? player.playList(playlist.tracks, 0) : navigate("playlists")}>
@@ -706,6 +702,10 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         <SectionHeading title="Faixas parecidas" description="Sugestões calculadas a partir das características do áudio." action={<IconTooltipButton label="Fechar sugestões" onClick={() => setRecommendations([])}><XIcon size={17} aria-hidden="true" /></IconTooltipButton>} />
         {rows(recommendations.map((item) => item.track), "FOR_YOU", true)}
         <p className="recommendation-caption">As pontuações retornadas pelo mecanismo não são exibidas como uma classificação absoluta.</p>
+      </section>}
+      {recentHistoryTracks.length > 0 && <section className="home-section">
+        <SectionHeading title="Ouvir novamente" action={<Button variant="ghost" onClick={() => navigate("history")}>Ver histórico <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+        {rows(recentHistoryTracks.slice(0, 5).map(({ track }) => track), "FOR_YOU", true)}
       </section>}
       {!tracks.length && !homeAlbums.length && !homeArtists.length && !playlists.length && !recentHistoryTracks.length && <EmptyState title="Sua biblioteca está pronta para começar" description={user.role === "OWNER" ? "Sincronize o acervo na Administração para ver músicas, álbuns e artistas." : "Peça ao Owner da biblioteca para sincronizar as músicas."} icon={<AudioLinesIcon size={24} />} action={user.role === "OWNER" ? <Button onClick={() => navigate("admin")}>Abrir Administração</Button> : undefined} />}
     </div>
