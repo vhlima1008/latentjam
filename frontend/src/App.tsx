@@ -10,7 +10,6 @@ import { AlbumCard } from "./components/music/album-card";
 import { PlaylistCard } from "./components/music/playlist-card";
 import { GlassSurface } from "./components/one-ui/glass-surface";
 import { PageHeader } from "./components/one-ui/page-header";
-import { FocusBlock } from "./components/one-ui/focus-block";
 import { EmptyState } from "./components/one-ui/empty-state";
 import { SettingsGroup, SettingsItem } from "./components/one-ui/settings-group";
 import { Button } from "./components/ui/button";
@@ -673,30 +672,25 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     password: "Atualize sua senha de acesso.",
   };
 
-  const smartSeed = player.current?.track ?? recentHistoryTracks[0]?.track ?? tracks[0] ?? null;
-  const startSmart = () => {
-    if (!smartSeed) return;
-    if (!player.current) player.playList([smartSeed], 0, "FOR_YOU");
-    void player.requestSmartQueue();
-    player.setOpenQueue(true);
-  };
-
   let content: ReactNode;
   if (pageError) content = <ErrorState message={pageError} onRetry={() => setRetryToken((token) => token + 1)} />;
   else if (page === "library") content = <LibraryPage navigate={navigate} />;
   else if (page === "home") content = loading ? <LoadingRows /> : (
     <div className="home-content">
-      {smartSeed && <FocusBlock
-        title="SMART Mix"
-        description={player.current
-          ? `Continue a partir de “${player.current.track.title}” com uma fila criada pelas características do áudio.`
-          : `Comece com “${smartSeed.title}”. O LatentJam cria uma fila próxima ao som da faixa e ao seu histórico disponível.`}
-        artwork={{ src: smartSeed.coverUrl, label: smartSeed.album ? `Capa de ${smartSeed.album}` : "Capa da faixa" }}
-        actionLabel={player.current ? "Continuar SMART" : "Começar SMART Mix"}
-        onAction={startSmart}
-        secondaryLabel={player.current ? "Ver fila" : "Explorar músicas"}
-        onSecondaryAction={() => player.current ? player.setOpenQueue(true) : navigate("tracks")}
-      />}
+      {tracks.length > 0 && <section className="home-section">
+        <SectionHeading title="Músicas da biblioteca" action={<Button variant="ghost" onClick={() => navigate("tracks")}>Todas as músicas <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+        {rows(tracks.slice(0, 5), "FOR_YOU", true)}
+      </section>}
+      {(homeArtists.length > 0 || homeAlbums.length > 0) && <div className="home-entity-sections">
+        {homeAlbums.length > 0 && <section className="home-section">
+          <SectionHeading title="Álbuns do seu acervo" action={<Button variant="ghost" onClick={() => navigate("albums")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
+        </section>}
+        {homeArtists.length > 0 && <section className="home-section">
+          <SectionHeading title="Artistas do seu acervo" action={<Button variant="ghost" onClick={() => navigate("artists")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.name} artist={artist} onOpen={() => void openArtist(artist.name)} />)}</div>
+        </section>}
+      </div>}
       {recentHistoryTracks.length > 0 && <section className="home-section">
         <SectionHeading title="Ouvidas recentemente" action={<Button variant="ghost" onClick={() => navigate("history")}>Ver histórico <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         {rows(recentHistoryTracks.slice(0, 5).map(({ track }) => track), "FOR_YOU", true)}
@@ -713,21 +707,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         {rows(recommendations.map((item) => item.track), "FOR_YOU", true)}
         <p className="recommendation-caption">As pontuações retornadas pelo mecanismo não são exibidas como uma classificação absoluta.</p>
       </section>}
-      {(homeArtists.length > 0 || homeAlbums.length > 0) && <div className="home-entity-sections">
-        {homeArtists.length > 0 && <section className="home-section">
-          <SectionHeading title="Artistas do seu acervo" action={<Button variant="ghost" onClick={() => navigate("artists")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.name} artist={artist} onOpen={() => void openArtist(artist.name)} />)}</div>
-        </section>}
-        {homeAlbums.length > 0 && <section className="home-section">
-          <SectionHeading title="Álbuns do seu acervo" action={<Button variant="ghost" onClick={() => navigate("albums")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
-        </section>}
-      </div>}
-      {tracks.length > 0 && <section className="home-section">
-        <SectionHeading title="Músicas da biblioteca" action={<Button variant="ghost" onClick={() => navigate("tracks")}>Abrir biblioteca <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-        {rows(tracks.slice(0, 8), "FOR_YOU", true)}
-      </section>}
-      {!tracks.length && !playlists.length && !recentHistoryTracks.length && <EmptyState title="Sua biblioteca está pronta para começar" description={user.role === "OWNER" ? "Sincronize o acervo na Administração para ver suas músicas e criar um SMART Mix." : "Peça ao Owner da biblioteca para sincronizar as músicas."} icon={<AudioLinesIcon size={24} />} action={user.role === "OWNER" ? <Button onClick={() => navigate("admin")}>Abrir Administração</Button> : undefined} />}
+      {!tracks.length && !homeAlbums.length && !homeArtists.length && !playlists.length && !recentHistoryTracks.length && <EmptyState title="Sua biblioteca está pronta para começar" description={user.role === "OWNER" ? "Sincronize o acervo na Administração para ver músicas, álbuns e artistas." : "Peça ao Owner da biblioteca para sincronizar as músicas."} icon={<AudioLinesIcon size={24} />} action={user.role === "OWNER" ? <Button onClick={() => navigate("admin")}>Abrir Administração</Button> : undefined} />}
     </div>
   );
   else if (page === "search") content = loading ? <LoadingRows /> : searchQuery ? tracks.length ? <>{rows(tracks, "SEARCH")}{tracks.length >= 300 && <div className="load-more"><Button onClick={() => void loadMoreTracks()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais resultados"}</Button></div>}</> : <EmptyState title="Nenhuma música encontrada" description={`Não encontramos resultados para “${searchQuery}”.`} action={<Button variant="ghost" onClick={() => { setSearchInput(""); setSearchQuery(""); }}>Limpar busca</Button>} /> : <EmptyState title="O que você quer ouvir?" description="Pesquise músicas, artistas ou álbuns que já fazem parte da biblioteca." icon={<SearchIcon size={24} />} />;
@@ -1085,7 +1065,11 @@ function QueuePanel() {
           <span><small>Tocando agora</small><strong>{player.current.track.title}</strong><span>{player.current.track.artist || "Artista desconhecido"}</span></span>
           {player.current.smartSourced && <span className="smart-status">SMART</span>}
         </section>}
-        <div className="queue-list" role="list" aria-label="Próximas faixas">{player.queue.map((entry, index) => <div className="queue-item" role="listitem" key={entry.track.id + ":" + index}>
+        <ScrollArea
+          className="queue-list"
+          viewportClassName="queue-list-viewport"
+          viewportProps={{ role: "list", tabIndex: 0, "aria-label": "Próximas faixas" }}
+        >{player.queue.map((entry, index) => <div className="queue-item" role="listitem" key={entry.track.id + ":" + index}>
           <IconTooltipButton className="queue-cover-button" label={"Tocar " + entry.track.title} onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><Artwork track={entry.track} mode="track" alt="" size={48} /></IconTooltipButton>
           <button className="queue-track-copy" onClick={() => player.playEntry(entry, player.queue.slice(index + 1), "QUEUED")}><strong>{entry.track.title}</strong><span>{entry.track.artist || "Artista desconhecido"}</span></button>
           {entry.smartSourced && <span className="smart-status">SMART</span>}
@@ -1094,11 +1078,11 @@ function QueuePanel() {
             <IconTooltipButton label="Mover para baixo" disabled={index === player.queue.length - 1} onClick={() => player.moveQueueItem(index, 1)}><ArrowDownIcon size={16} aria-hidden="true" /></IconTooltipButton>
             <IconTooltipButton label="Remover da fila" onClick={() => player.removeFromQueue(index)}><XIcon size={16} aria-hidden="true" /></IconTooltipButton>
           </div>
-        </div>)}</div>
+        </div>)}</ScrollArea>
         {!player.queue.length && <EmptyState title="Sua fila está vazia" description="Reproduza uma faixa ou crie uma fila SMART para continuar ouvindo." icon={<AudioLinesIcon size={24} />} />}
         <footer className="queue-panel-footer">
           <Button variant="primary" className="queue-smart-button" onClick={() => void player.requestSmartQueue()} disabled={!player.current || player.smartLoading}>
-            <SparklesIcon className="button-icon" size={16} aria-hidden="true" /> {player.smartLoading ? "Preparando SMART…" : "Criar SMART Queue"}
+            <SparklesIcon className="button-icon" size={16} aria-hidden="true" /> {player.smartLoading ? "Preparando recomendações…" : "Recomendar"}
           </Button>
         </footer>
       </DialogContent>
@@ -1131,7 +1115,6 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
       <IconTooltipButton label={repeatLabel} className={"icon-button player-toggle" + (player.repeat !== "off" ? " is-on" : "")} aria-pressed={player.repeat !== "off"} onClick={cycleRepeat}><span className="repeat-control"><RotateCWIcon size={18} aria-hidden="true" />{player.repeat === "one" && <small>1</small>}</span></IconTooltipButton>
     </div>
   );
-  const smartToggle = <Button variant={player.smartEnabled ? "primary" : "secondary"} className="smart-player-toggle" aria-pressed={player.smartEnabled} onClick={() => player.setSmartEnabled(!player.smartEnabled)}><SparklesIcon className="button-icon" size={16} aria-hidden="true" /> SMART</Button>;
   return <>
     <GlassSurface className="player-dock" role="region" aria-label="Player de música">
       <div className="player-track-info">
@@ -1149,7 +1132,16 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
       </div>
       <div className="player-right">
         <div className="volume-control"><VolumeIcon size={18} aria-hidden="true" /><Slider value={player.volume * 100} ariaLabel="Volume" onValueChange={(value) => player.setVolume(value / 100)} /></div>
-        <Button variant="ghost" onClick={() => player.setOpenQueue(true)}><AudioLinesIcon className="button-icon" size={17} aria-hidden="true" /> Fila{player.queue.length ? ` · ${player.queue.length}` : ""}</Button>
+        <span className="player-right-divider" aria-hidden="true" />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" className="player-queue-trigger" aria-label="Abrir fila de reprodução" onClick={() => player.setOpenQueue(true)}>
+              <AudioLinesIcon className="button-icon" size={17} aria-hidden="true" />
+              <span className="player-queue-label">Fila{player.queue.length ? ` · ${player.queue.length}` : ""}</span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Fila de reprodução{player.queue.length ? ` · ${player.queue.length} faixas` : ""}</TooltipContent>
+        </Tooltip>
       </div>
       <div className="mini-player">
         <button className="mini-player-track" onClick={() => player.current ? setExpanded(true) : navigate("tracks")} aria-label={player.current ? "Expandir player de " + player.current.track.title : "Explorar músicas"}>
@@ -1164,13 +1156,20 @@ function PlayerBar({ onFavorite, navigate }: { onFavorite: (track: Track) => Pro
     <Dialog open={expanded} onOpenChange={setExpanded}>
       <DialogContent className="expanded-player" aria-describedby="expanded-player-description">
         <div className="expanded-player-top"><span>TOCANDO AGORA</span><IconTooltipButton label="Fechar player" onClick={() => setExpanded(false)}><XIcon size={18} aria-hidden="true" /></IconTooltipButton></div>
-        {player.current ? <>
-          <Artwork track={player.current.track} mode="album" alt={player.current.track.album ? `Capa de ${player.current.track.album}` : "Capa da faixa"} size={420} priority className="expanded-artwork" />
-          <div className="expanded-track-heading"><div><h2 id="expanded-player-description">{player.current.track.title}</h2><p>{player.current.track.artist || "Artista desconhecido"}{player.current.track.album ? ` · ${player.current.track.album}` : ""}</p></div><IconTooltipButton label={favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"} className={"icon-button" + (favorite ? " is-on" : "")} aria-pressed={favorite} disabled={favoriteBusy} onClick={() => void toggleFavorite()}><HeartIcon size={22} aria-hidden="true" /></IconTooltipButton></div>
-          <div className="expanded-seek"><Slider value={player.time} max={Math.max(duration, 1)} step={0.25} ariaLabel="Posição da faixa" onValueChange={player.seek} /><div><span>{formatTime(player.time)}</span><span>{duration ? formatTime(duration) : "—:—"}</span></div></div>
-          {controls}
-          <div className="expanded-player-actions">{smartToggle}<Button variant="secondary" onClick={() => { setExpanded(false); player.setOpenQueue(true); }}><AudioLinesIcon className="button-icon" size={17} aria-hidden="true" /> Fila</Button><Button variant="secondary" onClick={() => { setExpanded(false); navigate("settings"); }}><SettingsIcon className="button-icon" size={17} aria-hidden="true" /> Configurações</Button></div>
-        </> : <EmptyState title="Escolha uma música" description="O player mantém a reprodução ao navegar pela biblioteca." icon={<AudioLinesIcon size={28} />} action={<Button onClick={() => { setExpanded(false); navigate("tracks"); }}>Explorar músicas</Button>} />}
+        <ScrollArea
+          className="expanded-player-scroll"
+          viewportClassName="expanded-player-viewport"
+          viewportProps={{ role: "region", tabIndex: 0, "aria-label": "Conteúdo do player expandido" }}
+        >
+          <div className="expanded-player-content">
+            {player.current ? <>
+              <Artwork track={player.current.track} mode="album" alt={player.current.track.album ? `Capa de ${player.current.track.album}` : "Capa da faixa"} size={420} priority className="expanded-artwork" />
+              <div className="expanded-track-heading"><div><h2 id="expanded-player-description">{player.current.track.title}</h2><p>{player.current.track.artist || "Artista desconhecido"}{player.current.track.album ? ` · ${player.current.track.album}` : ""}</p></div><IconTooltipButton label={favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"} className={"icon-button" + (favorite ? " is-on" : "")} aria-pressed={favorite} disabled={favoriteBusy} onClick={() => void toggleFavorite()}><HeartIcon size={22} aria-hidden="true" /></IconTooltipButton></div>
+              <div className="expanded-seek"><Slider value={player.time} max={Math.max(duration, 1)} step={0.25} ariaLabel="Posição da faixa" onValueChange={player.seek} /><div><span>{formatTime(player.time)}</span><span>{duration ? formatTime(duration) : "—:—"}</span></div></div>
+              {controls}
+            </> : <EmptyState title="Escolha uma música" description="O player mantém a reprodução ao navegar pela biblioteca." icon={<AudioLinesIcon size={28} />} action={<Button onClick={() => { setExpanded(false); navigate("tracks"); }}>Explorar músicas</Button>} />}
+          </div>
+        </ScrollArea>
       </DialogContent>
     </Dialog>
   </>;
