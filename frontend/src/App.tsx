@@ -677,22 +677,22 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   else if (page === "library") content = <LibraryPage navigate={navigate} />;
   else if (page === "home") content = loading ? <LoadingRows /> : (
     <div className="home-content">
+      {(homeArtists.length > 0 || homeAlbums.length > 0) && <div className="home-entity-sections">
+        {homeAlbums.length > 0 && <section className="home-section">
+          <SectionHeading title="Álbuns" action={<Button variant="ghost" onClick={() => navigate("albums")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
+        </section>}
+        {homeArtists.length > 0 && <section className="home-section">
+          <SectionHeading title="Artistas" action={<Button variant="ghost" onClick={() => navigate("artists")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.name} artist={artist} onOpen={() => void openArtist(artist.name)} />)}</div>
+        </section>}
+      </div>}
       {tracks.length > 0 && <section className="home-section">
         <SectionHeading title="Músicas da biblioteca" action={<Button variant="ghost" onClick={() => navigate("tracks")}>Todas as músicas <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         {rows(tracks.slice(0, 5), "FOR_YOU", true)}
       </section>}
-      {(homeArtists.length > 0 || homeAlbums.length > 0) && <div className="home-entity-sections">
-        {homeAlbums.length > 0 && <section className="home-section">
-          <SectionHeading title="Álbuns do seu acervo" action={<Button variant="ghost" onClick={() => navigate("albums")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
-        </section>}
-        {homeArtists.length > 0 && <section className="home-section">
-          <SectionHeading title="Artistas do seu acervo" action={<Button variant="ghost" onClick={() => navigate("artists")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.name} artist={artist} onOpen={() => void openArtist(artist.name)} />)}</div>
-        </section>}
-      </div>}
       {recentHistoryTracks.length > 0 && <section className="home-section">
-        <SectionHeading title="Ouvidas recentemente" action={<Button variant="ghost" onClick={() => navigate("history")}>Ver histórico <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
+        <SectionHeading title="Ouvir novamente" action={<Button variant="ghost" onClick={() => navigate("history")}>Ver histórico <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         {rows(recentHistoryTracks.slice(0, 5).map(({ track }) => track), "FOR_YOU", true)}
       </section>}
       {playlists.length > 0 && <section className="home-section">
