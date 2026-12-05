@@ -1,0 +1,69 @@
+name: latentjam-web
+
+services:
+  database:
+    image: docker.io/pgvector/pgvector:0.8.7-pg17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_ADMIN_DATABASE:-postgres}
+      APP_DATABASE_NAME: ${DATABASE_NAME:-latentjam}
+      APP_DATABASE_USER: ${DATABASE_USER:-latentjam}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-app-user.sh:/docker-entrypoint-initdb.d/10-app-user.sh:ro,z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    mem_limit: 768m
+    cpus: 0.50
+    networks: [private]
+
+  application:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: latentjam-web:local
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_PORT: ${APP_PORT:-8080}
+      DATABASE_URL: jdbc:postgresql://database:5432/${DATABASE_NAME:-latentjam}
+      DATABASE_USER: ${DATABASE_USER:-latentjam}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      OWNER_BOOTSTRAP_TOKEN: ${OWNER_BOOTSTRAP_TOKEN:-}
+      MUSIC_ROOT: /music
+      WEB_ROOT: /opt/latentjam/www
+      ANALYSIS_BATCH_SIZE: ${ANALYSIS_BATCH_SIZE:-4}
+      ORT_INTRA_OP_THREADS: ${ORT_INTRA_OP_THREADS:-1}
+      ORT_INTER_OP_THREADS: ${ORT_INTER_OP_THREADS:-1}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms128m -Xmx768m -XX:MaxDirectMemorySize=256m -XX:ActiveProcessorCount=2 -XX:+ExitOnOutOfMemoryError --enable-native-access=ALL-UNNAMED}
+    volumes:
+      - ${MUSIC_HOST_PATH:-/srv/media/music}:/music:ro,z
+    ports:
+      - "127.0.0.1:${APP_BIND_PORT:-8080}:${APP_PORT:-8080}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:$${APP_PORT}/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    mem_limit: 1536m
+    cpus: 1.50
+    networks: [private]
+
+volumes:
+  pgdata:
+
+networks:
+  private:
+    internal: true

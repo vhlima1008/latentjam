@@ -19,6 +19,11 @@ pluginManagement {
         mavenCentral()
         gradlePluginPortal()
     }
+    plugins {
+        id("org.jetbrains.kotlin.multiplatform") version "2.3.10"
+        id("org.jetbrains.kotlin.jvm") version "2.3.10"
+        id("org.jetbrains.kotlin.plugin.serialization") version "2.3.10"
+    }
 }
 
 dependencyResolutionManagement {
@@ -107,6 +112,7 @@ gradle.extensions.extraProperties["latentjam.stockOrt"] = stockOrt
 rootProject.name = "latentjam-monorepo"
 
 include(":core:smart")
+include(":core:smart-jvm")
 include(":core:ort-ops")
 include(":core:map-native")
 include(":core:audio-dsp")

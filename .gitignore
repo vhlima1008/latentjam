@@ -2,6 +2,7 @@
 build/
 .cxx/
 **/build/
+**/node_modules/
 .kotlin/
 .idea/
 *.iml

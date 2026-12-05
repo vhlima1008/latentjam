@@ -30,6 +30,110 @@
 
 ---
 
+## LatentJam Web · MVP self-hosted
+
+This repository also contains a private family music player for Linux servers. It reuses the original
+Kotlin SMART engine and ONNX assets, while Ktor serves the React/TypeScript player, the catalog and
+authenticated audio streams. PostgreSQL with pgvector stores the shared catalog and embeddings; user
+history, playlists, favorites and playback preferences remain scoped to each account.
+
+The browser app includes login, search, artists and albums, favorites, playlists, listening history,
+acoustic recommendations, SMART Queue, a persistent player, queue editing and Web Audio crossfade.
+An Owner can create family accounts, reset member passwords, start or pause library analysis and
+follow indexing progress. There is no public signup or Owner creation endpoint.
+
+### Local Docker run
+
+Requirements: Docker Engine and Docker Compose v2, `openssl`, and a directory containing music files.
+The Compose stack starts only the application and PostgreSQL/pgvector; Traefik and Syncthing remain
+external. The database has no published host port. The app image contains FFmpeg, ONNX Runtime,
+the original LatentJam Q4 ONNX operator and the licensed model assets.
+
+```sh
+cp .env.example .env
+openssl rand -base64 48
+```
+
+Set distinct random values in `.env` for `POSTGRES_ADMIN_PASSWORD`, `DATABASE_PASSWORD`, `JWT_SECRET`
+and `OWNER_BOOTSTRAP_TOKEN`. Keep `APP_ENV=development` for a local HTTP-only run. Set
+`MUSIC_HOST_PATH` to the library directory (the production default is `/srv/media/music`) and make
+sure container UID 10001 can read its files. Compose mounts it read-only at `/music`. For the current
+development host, the library can be set to `/home/vhlima/Músicas`; on other hosts, use the absolute
+path on the machine running Docker. The Web app only sees the configured mount, so a browser cannot
+browse arbitrary server folders.
+
+```sh
+mkdir -p /srv/media/music
+docker compose up --build -d
+docker compose ps
+curl --fail http://127.0.0.1:8080/health
+```
+
+The first start builds the frontend, compiles the C++ custom ONNX operator and JVM backend, runs the
+backend tests, then starts PostgreSQL and the app. The database is initialized on its first start;
+later container restarts retain it in the `pgdata` volume.
+
+### Provision the first Owner
+
+Provisioning runs only inside the application container through an interactive terminal. It is not
+an HTTP endpoint and the password is read without echoing it:
+
+```sh
+docker compose exec -it application /opt/latentjam/app/bin/latentjam-web-backend provision-owner
+```
+
+Enter the Owner username and a password of at least 12 characters. Once it succeeds, remove
+`OWNER_BOOTSTRAP_TOKEN` from `.env` (set it to an empty value) and restart the application. Sign in
+through the web player, then create members from **Administração**. A new member's temporary password
+is shown once and must be changed at first sign-in.
+
+### Dokploy
+
+Use the Compose deployment with both `docker-compose.yml` and `docker-compose.dokploy.yml`, and set
+`APP_ENV=production`, `MUSIC_HOST_PATH=/srv/media/music`, and the secrets in the Dokploy environment.
+The override attaches only the app to the existing external `dokploy-network` and adds Traefik rules
+for `music.vhstudio.com.br`, HTTP-to-HTTPS redirection and the `letsencrypt` certificate resolver.
+PostgreSQL stays on the isolated private Compose network. Do not deploy another Traefik or Syncthing.
+Create the DNS record separately and configure that host path on the VPS before deploying. If using
+Dokploy's Domains tab instead of the supplied Traefik labels, use the base Compose file and let
+Dokploy add the routing labels and network membership itself.
+
+The app listens on `0.0.0.0:${APP_PORT}` inside its container. The base Compose file publishes the
+port on host loopback only for local use; Traefik reaches the production service through
+`dokploy-network`. Cookies become `Secure` when `APP_ENV=production`.
+
+### Operations and limits
+
+- Start a new scan from **Administração → Indexar biblioteca**. Analysis is incremental and persisted;
+  a later scan continues to skip files whose size and modification time are unchanged. Pause takes
+  effect at the next analysis batch. Starting another scan later picks up from persisted vectors.
+- Tune `ANALYSIS_BATCH_SIZE`, `ORT_INTRA_OP_THREADS`, `ORT_INTER_OP_THREADS` and `JAVA_TOOL_OPTIONS` for
+  the VPS. One analysis job runs at a time; the original SMART engine decodes one track at a time.
+  ONNX and FFmpeg each default to one worker thread; ONNX thread settings are capped at two. Default
+  JVM heap is 768 MiB; Compose caps the app at 1.5 GiB and the database at 768 MiB. These are resource
+  limits, not measured usage claims.
+- Original embeddings are stored in PostgreSQL `vector` columns, then loaded into the original SMART
+  index so its existing ranking and queue math remain intact. The app does not substitute metadata-only
+  recommendations for acoustic similarity.
+- Audio formats supported by the browser stream directly with HTTP Range requests. Other formats use
+  an FFmpeg-generated MP3 stream; seeking restarts that stream at a source-time offset. Browser
+  autoplay, background playback and audio routing remain subject to browser and mobile OS policies.
+- The crossfade uses two media elements and Web Audio gains while the page is active. A browser that
+  suspends a background tab or its audio context can interrupt a transition.
+- Keep a database backup before image or PostgreSQL major-version upgrades. Useful commands:
+
+```sh
+docker compose logs -f application
+docker compose logs -f database
+docker compose exec -T database pg_dump -U latentjam -d latentjam > latentjam.sql
+```
+
+For the architecture audit and validated MVP status, see
+[`docs/UPSTREAM_ANALYSIS.md`](docs/UPSTREAM_ANALYSIS.md) and [`docs/MVP_REPORT.md`](docs/MVP_REPORT.md).
+This Web MVP does not publish images, change DNS, or deploy to production.
+
+---
+
 Shuffle on a local player is a dice roll. Pick a song in LatentJam and **SMART**, its shuffle, queues
 up others from your own library that sound like they belong next to it. **For You** brings back the
 records you own and forgot. Edit your tags, follow synced lyrics, see your library as a map. The

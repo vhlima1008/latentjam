@@ -1,0 +1,44 @@
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #000000;
+  --foreground: #fafafa;
+  --card: #171717;
+  --card-foreground: #fafafa;
+  --popover: #202020;
+  --popover-foreground: #fafafa;
+  --primary: #3e91ff;
+  --primary-dark: #0072de;
+  --primary-action: #0381fe;
+  --primary-control: #3e91ff;
+  --primary-foreground: #07111f;
+  --secondary: #202020;
+  --secondary-foreground: #fafafa;
+  --muted: #202020;
+  --muted-foreground: #a3a3a3;
+  --accent: #182538;
+  --accent-foreground: #8abaff;
+  --destructive: #ff777f;
+  --destructive-foreground: #1b080a;
+  --border: #2c2c2c;
+  --input: #3a3a3a;
+  --ring: #3e91ff;
+  --surface: #171717;
+  --surface-elevated: #202020;
+  --surface-hover: #282828;
+  --glass-background: rgb(23 23 23 / 84%);
+  --glass-border: rgb(255 255 255 / 9%);
+  --shadow-color: rgb(0 0 0 / 42%);
+  --surface-subtle: #202020;
+  --border-strong: #414141;
+  --faint: #777777;
+}
+
+[data-reduced-transparency="true"] {
+  --glass-background: var(--surface-elevated);
+  --glass-border: var(--border);
+  --glass-blur: 0px;
+}

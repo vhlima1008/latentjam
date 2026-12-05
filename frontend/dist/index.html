@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F2F2F7" />
+    <meta name="description" content="Seu acervo musical, com descobertas guiadas pelo som." />
+    <link rel="icon" href="/latentjam-logo.svg" type="image/svg+xml" />
+    <title>LatentJam</title>
+    <script>
+      (() => {
+        const root = document.documentElement;
+        let preference = "system";
+        let reducedTransparency = false;
+        try {
+          const savedTheme = localStorage.getItem("latentjam.theme");
+          if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") preference = savedTheme;
+          reducedTransparency = localStorage.getItem("latentjam.reduceTransparency") === "true";
+        } catch {}
+        const dark = preference === "dark" || (preference === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        root.dataset.themePreference = preference;
+        root.dataset.theme = dark ? "dark" : "light";
+        root.dataset.reducedTransparency = String(reducedTransparency);
+        root.style.colorScheme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#000000" : "#F2F2F7");
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-Da-ZH_GL.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-Dl_DZoUm.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-DvnWlmDE.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

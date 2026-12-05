@@ -1,0 +1,142 @@
+export type Role = "OWNER" | "MEMBER";
+
+export interface User {
+  id: string;
+  username: string;
+  role: Role;
+  active: boolean;
+  passwordChangeRequired: boolean;
+}
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  albumArtist: string | null;
+  genre: string | null;
+  year: number | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  durationMs: number | null;
+  mimeType: string;
+  coverUrl: string | null;
+  audioUrl: string;
+  favorite: boolean;
+}
+
+export interface Artist {
+  name: string;
+  trackCount: number;
+  coverTrackId: string | null;
+}
+
+export interface Album {
+  name: string;
+  artist: string | null;
+  year: number | null;
+  trackCount: number;
+  coverTrackId: string | null;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  keepInSmart: boolean;
+  tracks: Track[];
+}
+
+export interface HistoryEntry {
+  trackId: string;
+  startedAtMs: number;
+  playedMs: number;
+  durationMs: number | null;
+  completed: boolean;
+  skipped: boolean;
+  smartSourced: boolean;
+}
+
+export interface Preferences {
+  crossfadeEnabled: boolean;
+  crossfadeSeconds: number;
+  learnFromHabits: boolean;
+}
+
+export interface Member extends User {}
+
+export interface AnalysisJob {
+  id: string;
+  status: "QUEUED" | "SCANNING" | "RUNNING" | "PAUSED" | "COMPLETED" | "FAILED";
+  total: number;
+  processed: number;
+  metadataProcessed: number;
+  succeeded: number;
+  failed: number;
+  pauseRequested: boolean;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+function cookie(name: string): string | undefined {
+  return document.cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+}
+
+function isMutation(method: string): boolean {
+  return !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
+}
+
+let refreshInFlight: Promise<void> | null = null;
+
+function refreshSession(): Promise<void> {
+  if (!refreshInFlight) {
+    refreshInFlight = request<void>("/api/auth/refresh", { method: "POST" }, false)
+      .finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+  const method = init.method ?? "GET";
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (isMutation(method) && !path.startsWith("/api/auth/login")) {
+    const csrf = cookie("lj_csrf");
+    if (csrf) headers.set("X-CSRF-Token", decodeURIComponent(csrf));
+  }
+
+  const response = await fetch(path, { ...init, method, headers, credentials: "include", cache: "no-store" });
+  if (response.status === 401 && retry && !["/api/auth/login", "/api/auth/refresh"].includes(path)) {
+    try {
+      await refreshSession();
+      return request<T>(path, init, false);
+    } catch {
+      // The original response is the useful auth failure for the caller.
+    }
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    throw new ApiError(body?.error ?? `Request failed (${response.status})`, response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>(path),
+  post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) }),
+  put: <T>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body: body === undefined ? undefined : JSON.stringify(body) }),
+  patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body: body === undefined ? undefined : JSON.stringify(body) }),
+  delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+};

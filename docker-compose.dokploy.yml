@@ -1,0 +1,22 @@
+services:
+  application:
+    networks:
+      - private
+      - dokploy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.http.routers.latentjam-web-http.rule=Host(`music.vhstudio.com.br`)
+      - traefik.http.routers.latentjam-web-http.entrypoints=web
+      - traefik.http.routers.latentjam-web-http.middlewares=latentjam-web-https
+      - traefik.http.middlewares.latentjam-web-https.redirectscheme.scheme=https
+      - traefik.http.routers.latentjam-web-secure.rule=Host(`music.vhstudio.com.br`)
+      - traefik.http.routers.latentjam-web-secure.entrypoints=websecure
+      - traefik.http.routers.latentjam-web-secure.tls.certresolver=letsencrypt
+      - traefik.http.routers.latentjam-web-secure.service=latentjam-web
+      - traefik.http.services.latentjam-web.loadbalancer.server.port=${APP_PORT:-8080}
+
+networks:
+  dokploy:
+    external: true
+    name: dokploy-network
