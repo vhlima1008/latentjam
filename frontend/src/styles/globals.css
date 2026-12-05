@@ -251,7 +251,8 @@ img { display: block; max-width: 100%; }
 .playlist-preview small { color: var(--muted-foreground); font-size: 10px; }
 
 /* Settings and administration */
-.settings-layout { max-width: 920px; gap: 20px; }
+.settings-layout { gap: 20px; }
+.settings-layout, .admin-layout { max-width: 1180px; }
 .settings-group { overflow: hidden; border-radius: var(--radius-xl); background: var(--surface); }
 .settings-group-header { padding: 22px 22px 10px; }
 .settings-group-header h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
@@ -291,7 +292,6 @@ img { display: block; max-width: 100%; }
 .member-copy small { color: var(--muted-foreground); font-size: 10px; }
 .member-item > .button { min-height: 38px; padding-inline: 10px; font-size: 11px; }
 .member-status-switch { display: flex; padding-left: 6px; }
-.admin-layout { max-width: 1180px; }
 .admin-job-status { display: flex; align-items: flex-start; gap: 11px; margin: 4px 0 18px; padding: 13px; border-radius: var(--radius-md); background: var(--surface-elevated); }
 .status-indicator { width: 9px; height: 9px; flex: 0 0 auto; margin-top: 4px; border-radius: 50%; background: var(--muted-foreground); }
 .status-working { background: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 12%, transparent); }
