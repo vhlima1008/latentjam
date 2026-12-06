@@ -118,18 +118,18 @@ export interface Preferences {
 export interface Member extends User {}
 
 export interface AnalysisJob {
-  id: string;
-  status: "QUEUED" | "SCANNING" | "RUNNING" | "PAUSED" | "COMPLETED" | "FAILED";
+  id?: string | null;
+  status: "IDLE" | "QUEUED" | "SCANNING" | "RUNNING" | "PAUSED" | "COMPLETED" | "FAILED";
   total: number;
   processed: number;
   metadataProcessed: number;
   succeeded: number;
   failed: number;
   pauseRequested: boolean;
-  error: string | null;
-  createdAt: string;
-  updatedAt: string;
-  finishedAt: string | null;
+  error?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  finishedAt?: string | null;
 }
 
 export class ApiError extends Error {

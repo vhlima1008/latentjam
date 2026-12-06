@@ -10,6 +10,7 @@ import io.github.nikitasud.latentjam.smart.SimilarityEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import java.sql.Connection
 import java.sql.ResultSet
 import java.time.Instant
 import java.util.UUID
@@ -18,7 +19,7 @@ import javax.sql.DataSource
 
 @Serializable
 internal data class IndexJobDto(
-    val id: String,
+    val id: String?,
     val status: String,
     val total: Int,
     val processed: Int,
@@ -27,10 +28,27 @@ internal data class IndexJobDto(
     val failed: Int,
     val pauseRequested: Boolean,
     val error: String?,
-    val createdAt: String,
-    val updatedAt: String,
+    val createdAt: String?,
+    val updatedAt: String?,
     val finishedAt: String?,
-)
+) {
+    companion object {
+        fun notStarted() = IndexJobDto(
+            id = null,
+            status = "IDLE",
+            total = 0,
+            processed = 0,
+            metadataProcessed = 0,
+            succeeded = 0,
+            failed = 0,
+            pauseRequested = false,
+            error = null,
+            createdAt = null,
+            updatedAt = null,
+            finishedAt = null,
+        )
+    }
+}
 
 internal class IndexJobManager(
     private val config: AppConfig,
@@ -54,11 +72,9 @@ internal class IndexJobManager(
         }
     }
 
-    fun latest(): IndexJobDto? = dataSource.connection.use { connection ->
-        connection.prepareStatement("SELECT * FROM analysis_jobs ORDER BY created_at DESC LIMIT 1").use {
-            it.executeQuery().use { rows -> if (rows.next()) rows.job() else null }
-        }
-    }
+    fun latest(): IndexJobDto? = dataSource.connection.use(::latestAnalysisJob)
+
+    fun latestOrIdle(): IndexJobDto = dataSource.connection.use(::latestAnalysisJobOrIdle)
 
     fun start(requestedBy: UUID): IndexJobDto {
         if (!running.compareAndSet(false, true)) throw IllegalStateException("An analysis job is already running")
@@ -197,12 +213,21 @@ internal class IndexJobManager(
             it.executeQuery().use { rows -> if (rows.next()) rows.job() else null }
         }
     }
-
-    private fun ResultSet.job(): IndexJobDto = IndexJobDto(
-        id = getObject("id", UUID::class.java).toString(), status = getString("status"), total = getInt("total"),
-        processed = getInt("processed"), metadataProcessed = getInt("metadata_processed"), succeeded = getInt("succeeded"),
-        failed = getInt("failed"), pauseRequested = getBoolean("pause_requested"), error = getString("error_summary"),
-        createdAt = getTimestamp("created_at").toInstant().toString(), updatedAt = getTimestamp("updated_at").toInstant().toString(),
-        finishedAt = getTimestamp("finished_at")?.toInstant()?.let(Instant::toString),
-    )
 }
+
+internal fun latestAnalysisJobOrIdle(connection: Connection): IndexJobDto =
+    latestAnalysisJob(connection) ?: IndexJobDto.notStarted()
+
+private fun latestAnalysisJob(connection: Connection): IndexJobDto? = connection.prepareStatement(
+    "SELECT * FROM analysis_jobs ORDER BY created_at DESC LIMIT 1",
+).use { statement ->
+    statement.executeQuery().use { rows -> if (rows.next()) rows.job() else null }
+}
+
+private fun ResultSet.job(): IndexJobDto = IndexJobDto(
+    id = getObject("id", UUID::class.java).toString(), status = getString("status"), total = getInt("total"),
+    processed = getInt("processed"), metadataProcessed = getInt("metadata_processed"), succeeded = getInt("succeeded"),
+    failed = getInt("failed"), pauseRequested = getBoolean("pause_requested"), error = getString("error_summary"),
+    createdAt = getTimestamp("created_at").toInstant().toString(), updatedAt = getTimestamp("updated_at").toInstant().toString(),
+    finishedAt = getTimestamp("finished_at")?.toInstant()?.let(Instant::toString),
+)

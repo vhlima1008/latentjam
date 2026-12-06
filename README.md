@@ -118,6 +118,8 @@ port on host loopback only for local use; Traefik reaches the production service
 - Start a new scan from **Administração → Indexar biblioteca**. Analysis is incremental and persisted;
   a later scan continues to skip files whose size and modification time are unchanged. Pause takes
   effect at the next analysis batch. Starting another scan later picks up from persisted vectors.
+  On a clean installation, the status is `IDLE` with zeroed indicators until the Owner starts the
+  first scan; this initial state does not create a placeholder row in `analysis_jobs`.
 - Tune `ANALYSIS_BATCH_SIZE`, `ORT_INTRA_OP_THREADS`, `ORT_INTER_OP_THREADS` and `JAVA_TOOL_OPTIONS` for
   the VPS. One analysis job runs at a time; the original SMART engine decodes one track at a time.
   ONNX and FFmpeg each default to one worker thread; ONNX thread settings are capped at two. Default

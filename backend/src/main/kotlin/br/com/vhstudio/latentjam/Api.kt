@@ -338,7 +338,7 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             }
             get("/index") {
                 call.owner(services)
-                call.respond(services.indexJobs.latest() ?: throw AuthException(404, "No analysis job has been run"))
+                call.respond(services.indexJobs.latestOrIdle())
             }
             post("/index") {
                 val owner = call.ownerMutation(services)

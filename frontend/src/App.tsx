@@ -965,22 +965,33 @@ function AdminPanel() {
   const [job, setJob] = useState<AnalysisJob | null>(null);
   const [username, setUsername] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const refresh = useCallback(async () => {
-    const [people, current] = await Promise.all([
-      api.get<Member[]>("/api/admin/members"),
-      api.get<AnalysisJob | null>("/api/admin/index"),
-    ]);
-    setMembers(people);
-    setJob(current);
-    setError(null);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [indexError, setIndexError] = useState<string | null>(null);
+  const refreshMembers = useCallback(async () => {
+    try {
+      setMembers(await api.get<Member[]>("/api/admin/members"));
+      setMembersError(null);
+    } catch (reason) {
+      setMembersError(errorForUser(reason, "Não foi possível carregar os membros."));
+    }
   }, []);
-  useEffect(() => { void refresh().catch((reason) => setError(errorForUser(reason, "Não foi possível carregar os dados administrativos."))); }, [refresh]);
+  const refreshIndex = useCallback(async () => {
+    try {
+      setJob(await api.get<AnalysisJob>("/api/admin/index"));
+      setIndexError(null);
+    } catch (reason) {
+      setIndexError(errorForUser(reason, "Não foi possível consultar a indexação."));
+    }
+  }, []);
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshMembers(), refreshIndex()]);
+  }, [refreshIndex, refreshMembers]);
+  useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     if (!job || !["QUEUED", "SCANNING", "RUNNING"].includes(job.status)) return;
-    const timer = window.setInterval(() => { void api.get<AnalysisJob | null>("/api/admin/index").then(setJob).catch(() => undefined); }, 3000);
+    const timer = window.setInterval(() => { void refreshIndex(); }, 3000);
     return () => window.clearInterval(timer);
-  }, [job?.status, job?.id]);
+  }, [job?.status, job?.id, refreshIndex]);
 
   const createMember = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true);
@@ -993,7 +1004,7 @@ function AdminPanel() {
   };
   const startIndex = async () => {
     setBusy(true);
-    try { const result = await api.post<{ job: AnalysisJob }>("/api/admin/index"); setJob(result.job); toast.success("A análise da biblioteca começou."); }
+    try { const result = await api.post<{ job: AnalysisJob }>("/api/admin/index"); setJob(result.job); setIndexError(null); toast.success("A análise da biblioteca começou."); }
     catch (reason) { toast.error(errorForUser(reason, "Não foi possível iniciar a análise.")); }
     finally { setBusy(false); }
   };
@@ -1018,16 +1029,23 @@ function AdminPanel() {
   const active = job && ["QUEUED", "SCANNING", "RUNNING"].includes(job.status);
   const interrupted = job?.status === "FAILED" && /interrupted by application restart/i.test(job.error ?? "");
   const progress = job?.total ? Math.min(100, Math.round(job.processed / job.total * 100)) : 0;
-  const statusLabel = !job ? "Ainda não iniciada" : interrupted ? "Interrompida" : ({ QUEUED: "Na fila", SCANNING: "Lendo arquivos", RUNNING: "Analisando", PAUSED: "Pausada", COMPLETED: "Concluída", FAILED: "Falha" }[job.status] ?? "Estado desconhecido");
+  const statusLabel = !job || job.status === "IDLE" ? "Ainda não iniciada" : interrupted ? "Interrompida" : ({ QUEUED: "Na fila", SCANNING: "Lendo arquivos", RUNNING: "Analisando", PAUSED: "Pausada", COMPLETED: "Concluída", FAILED: "Falha" }[job.status] ?? "Estado desconhecido");
+  const statusDescription = !job || job.status === "IDLE"
+    ? "Nenhuma tarefa de análise foi iniciada."
+    : interrupted
+      ? "A execução anterior foi interrompida na reinicialização."
+      : job.error ?? (job.updatedAt
+        ? "Atualizado " + new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(job.updatedAt))
+        : "Estado da análise disponível.");
 
-  if (error) return <ErrorState message={error} onRetry={() => { setError(null); void refresh().catch((reason) => setError(errorForUser(reason, "Não foi possível carregar os dados administrativos."))); }} />;
   return (
     <div className="settings-layout admin-layout">
       <SettingsGroup title="Biblioteca" description="Catálogo, metadados e análise acústica do acervo compartilhado.">
         <div className="admin-job-status">
           <span className={"status-indicator " + (active ? "status-working" : job?.status === "COMPLETED" ? "status-complete" : job?.status === "FAILED" ? "status-error" : "")} />
-          <div><strong>{statusLabel}</strong><span>{interrupted ? "A execução anterior foi interrompida na reinicialização." : job?.error ?? (job ? "Atualizado " + new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(job.updatedAt)) : "Nenhuma tarefa de análise foi iniciada.")}</span></div>
+          <div><strong>{statusLabel}</strong><span>{statusDescription}</span></div>
         </div>
+        {indexError && <div className="admin-helper admin-helper-error" role="alert">{indexError} <Button variant="ghost" onClick={() => void refreshIndex()}>Tentar novamente</Button></div>}
         {job && <>
           <div className="admin-progress-label"><span>{progress}% concluído</span><span>{job.processed} de {job.total} faixas analisadas</span></div>
           <div className="progress-track" role="progressbar" aria-label="Progresso da análise acústica" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}><span style={{ width: progress + "%" }} /></div>
@@ -1042,7 +1060,7 @@ function AdminPanel() {
         {interrupted && <p className="admin-helper">Os embeddings já gravados são preservados. Ao retomar, a análise sincroniza o catálogo e ignora as faixas sem alterações.</p>}
         {job?.status === "FAILED" && !interrupted && job.error && <p className="admin-helper admin-helper-error">{job.error}</p>}
         <div className="form-actions">
-          <Button variant="primary" disabled={busy || !!active} onClick={() => void startIndex()}>{interrupted || job?.status === "PAUSED" ? "Retomar análise" : job?.status === "COMPLETED" ? "Sincronizar e analisar" : "Sincronizar e analisar biblioteca"}</Button>
+          <Button variant="primary" disabled={busy || !!active || !!indexError} onClick={() => void startIndex()}>{interrupted || job?.status === "PAUSED" ? "Retomar análise" : job?.status === "COMPLETED" ? "Sincronizar e analisar" : "Sincronizar e analisar biblioteca"}</Button>
           {!!active && <Button variant="secondary" onClick={() => void pauseIndex()}>Pausar após o bloco</Button>}
         </div>
       </SettingsGroup>
@@ -1052,6 +1070,7 @@ function AdminPanel() {
           <div><input id="new-member-username" name="username" autoComplete="off" spellCheck={false} value={username} onChange={(event) => setUsername(event.target.value)} pattern="[a-z0-9][a-z0-9._-]{1,39}" minLength={2} maxLength={40} required /><Button variant="primary" type="submit" disabled={busy}>{busy ? "Criando…" : "Criar membro"}</Button></div>
           <small>Use 2 a 40 caracteres: letras minúsculas, números, ponto, hífen ou sublinhado.</small>
         </form>
+        {membersError && <div className="admin-helper admin-helper-error" role="alert">{membersError} <Button variant="ghost" onClick={() => void refreshMembers()}>Tentar novamente</Button></div>}
         <div className="member-list" role="list" aria-label="Membros cadastrados">{members.filter((member) => member.role === "MEMBER").map((member) => (
           <div className="member-item" role="listitem" key={member.id}>
             <span className="member-avatar">{member.username.slice(0, 1).toLocaleUpperCase("pt-BR")}</span>
@@ -1060,7 +1079,7 @@ function AdminPanel() {
             <label className="member-status-switch"><span className="sr-only">Ativar conta de {member.username}</span><Switch checked={member.active} onCheckedChange={(active) => void toggleMember(member, active)} aria-label={member.active ? `Desativar conta de ${member.username}` : `Ativar conta de ${member.username}`} /></label>
           </div>
         ))}</div>
-        {!members.some((member) => member.role === "MEMBER") && <p className="settings-note">Nenhum membro adicional cadastrado.</p>}
+        {!membersError && !members.some((member) => member.role === "MEMBER") && <p className="settings-note">Nenhum membro adicional cadastrado.</p>}
       </SettingsGroup>
     </div>
   );

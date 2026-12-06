@@ -43,6 +43,9 @@ Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo. S
 
 | Método e rota | Corpo / resposta |
 |---|---|
+| `GET /api/admin/index` | estado do job de análise mais recente; em instalação sem jobs retorna `200` e `status: "IDLE"`, com métricas zero e sem ID persistido |
+| `POST /api/admin/index` | inicia a primeira indexação ou uma nova sincronização; cria uma linha real em `analysis_jobs` e responde `202` com o job |
+| `POST /api/admin/index/pause` | solicita pausa do job ativo; sem job ativo retorna `404` |
 | `GET /api/admin/metadata/status` | `MetadataStatus` |
 | `GET /api/admin/metadata/providers` | `MetadataProviderStatus[]` |
 | `GET /api/admin/metadata/unmatched?limit=&offset=` | faixas locais sem match, falhas ou revisão |
@@ -56,6 +59,8 @@ Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo. S
 | `POST /api/admin/metadata/resume` | retoma o worker |
 
 `metadata/scan` apenas coloca faixas já catalogadas na fila de enriquecimento. Para descobrir novas faixas sincronizadas pelo Syncthing, o Owner inicia o scanner existente em `POST /api/admin/index`; essa operação também pode iniciar a análise acústica conforme seu estado. `metadata/refresh` é uma fila durável independente da fila ONNX.
+
+O estado `IDLE` de `GET /api/admin/index` é uma resposta de inicialização derivada da ausência de linhas em `analysis_jobs`; não é persistido. Os estados de jobs reais continuam trazendo `id` e timestamps próprios. A interface mantém os módulos de indexação e membros independentes, para que falhas ao consultar um módulo não escondam o outro.
 
 A seleção manual recebe somente um UUID de artwork já conhecido pelo servidor; não aceita URL ou caminho. Ela fica acima das capas locais e imagens externas na ordenação, e sua proveniência é `OWNER`.
 

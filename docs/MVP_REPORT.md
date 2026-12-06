@@ -43,7 +43,7 @@ O ambiente pode ser aberto localmente em `http://127.0.0.1:18080`. O Owner de va
 | SMART Queue | Endpoint retornou duas faixas para a semente sintética, via engine original. |
 | Embeddings reais | O banco contém 134 vetores `audio`, 1.661 vetores `text` e 1.572 vetores `semantic_text`; os embeddings de áudio correspondem ao processamento de arquivos da biblioteca real. |
 | Persistência | Owner, catálogo, vetores e jobs sobreviveram à recriação do container de aplicação. O job mais recente tem `total=1661`, `metadata_processed=1661`, `succeeded=134`, `failed=0` e foi encerrado como `FAILED` com motivo `Interrupted by application restart`; os 134 vetores existentes foram preservados. |
-| Interface | HTML servido em HTTP 200; frontend compilou e o container está saudável. Não foi possível fazer inspeção visual automatizada nesta sessão porque o ambiente não fornece controle de navegador compartilhado. |
+| Interface | HTML servido em HTTP 200; frontend compilou e o container está saudável. Chromium headless validou o fluxo de Administração em banco limpo: estado inicial, primeira indexação, polling, conclusão e isolamento de falha do módulo de indexação. Não houve validação manual em diferentes navegadores/dispositivos. |
 
 ## Comandos locais
 
@@ -62,6 +62,7 @@ O container escuta `8080`; a porta do host é configurada por `APP_BIND_PORT`. O
 - `npm run build`: TypeScript e Vite concluíram com sucesso.
 - `podman build --format docker --tag localhost/latentjam-web:local --file Dockerfile .`: compilou React, `libljq4`, backend e produziu a imagem local. O container foi recriado com a imagem final; aplicação e banco aparecem saudáveis.
 - Testes de Range e caminhos de mídia fazem parte dos testes Kotlin. As verificações HTTP/ONNX descritas acima foram feitas contra os containers reais; não foram substituídas por mocks.
+- Regressão de instalação limpa: banco PostgreSQL isolado, Owner provisionado e autenticado, `GET /api/admin/index` retornou `IDLE` sem gravar job fictício; início via UI catalogou 25 faixas e persistiu 25 embeddings. O status atualizou por polling; erro HTTP 503 injetado no módulo de indexação não escondeu a seção de membros. Detalhes em [`BUGFIX_INITIAL_INDEXING.md`](BUGFIX_INITIAL_INDEXING.md).
 
 ## Consumo observado
 
