@@ -39,7 +39,9 @@ O campo `available=false` pode aparecer em endpoints históricos; uma faixa assi
 
 O endpoint de imagem responde diretamente com bytes, não JSON. Use o `artwork.url` do DTO. Para fontes armazenadas localmente o servidor envia `Cache-Control: private, max-age=86400`; fontes remotas que não podem ser armazenadas usam `private, no-store`. `If-None-Match` pode receber `304`.
 
-Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo; depois considera artwork associado à faixa, ao álbum local ligado e, como último fallback, uma fotografia do artista. Se nenhuma fonte existir, o campo é `null`. Retratos de artista usam apenas artwork do tipo `PHOTO`; o servidor não apresenta uma capa de álbum como fotografia do artista.
+Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo; depois considera artwork associado à faixa, ao álbum local ligado e, como último fallback, uma fotografia do artista. Se nenhuma fonte existir, o campo é `null`.
+
+Nos cards e detalhes de artista, `artwork` prioriza a fotografia `PHOTO` do próprio artista. Na ausência dela, seleciona a melhor capa existente de álbum ou faixa ligada à discografia: escolha manual e Cover Art Archive têm prioridade, seguidos por Wikimedia Commons e outros provedores; entre candidatos, considera resolução e formato próximo de 1:1. Capa incorporada a uma faixa é a opção seguinte. O último fallback é o avatar com fundo musical genérico local. O DTO reutiliza a URL e a proveniência da imagem original, sem duplicar nem alterar a capa; uma foto de perfil enriquecida posteriormente passa a ter prioridade automaticamente. A interface recorta o artwork como círculo e aplica sobreposições visuais sem texto adicional.
 
 ## Administração (Owner)
 

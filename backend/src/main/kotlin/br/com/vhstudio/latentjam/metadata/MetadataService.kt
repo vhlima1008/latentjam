@@ -53,10 +53,16 @@ internal class MetadataService(
             var stored = 0
             targets.forEach { target ->
                 runCatching {
-                    val background = if (target.entityType == "ALBUM" || target.entityType == "TRACK") {
-                        artistPhotoBackground(target.subtitle) ?: GenericFallbackBackgrounds.choose(target.entityType, target.entityId)
-                    } else null
-                    artwork.saveFallback(target.entityType, target.entityId, target.artworkType, target.title, target.subtitle, background)
+                    val background = when (target.entityType) {
+                        "ARTIST" -> GenericFallbackBackgrounds.choose(target.entityType, target.entityId)
+                        "ALBUM", "TRACK" -> artistPhotoBackground(target.subtitle)
+                            ?: GenericFallbackBackgrounds.choose(target.entityType, target.entityId)
+                        else -> null
+                    }
+                    artwork.saveFallback(
+                        target.entityType, target.entityId, target.artworkType, target.title, target.subtitle, background,
+                        includeText = target.entityType != "ARTIST",
+                    )
                     stored++
                 }.onFailure { System.err.println("metadata local artwork fallback failed kind=${target.entityType} error=${it::class.simpleName}") }
             }
@@ -607,7 +613,8 @@ internal class MetadataService(
             val artistId = repository.artistIdForIdentity(identity) ?: continue
             val existing = repository.artworkForEntity("ARTIST", artistId.toString(), "PHOTO")
             if (existing != null) continue
-            artwork.saveFallback("ARTIST", artistId.toString(), "AVATAR", name, null)
+            artwork.saveFallback("ARTIST", artistId.toString(), "AVATAR", name, null,
+                GenericFallbackBackgrounds.choose("ARTIST", artistId.toString()), includeText = false)
             val names = listOf(name)
             var saved = false
             if (config.wikipediaEnabled && config.wikimediaCommonsEnabled) {
@@ -631,7 +638,8 @@ internal class MetadataService(
                 if (selected != null) saved = saveCommons("ARTIST", artistId.toString(), "PHOTO", selected.image, selected.score, retryTracker)
             }
             if (!saved && retryTracker.retryAfterSeconds == null) {
-                artwork.saveFallback("ARTIST", artistId.toString(), "AVATAR", name, null)
+                artwork.saveFallback("ARTIST", artistId.toString(), "AVATAR", name, null,
+                    GenericFallbackBackgrounds.choose("ARTIST", artistId.toString()), includeText = false)
             }
             if (retryTracker.retryAfterSeconds != null) return
         }

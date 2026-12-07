@@ -175,6 +175,8 @@ img { display: block; max-width: 100%; }
 
 /* Artwork and track lists */
 .artwork { width: var(--artwork-size, 56px); height: var(--artwork-size, 56px); display: grid; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: var(--radius-sm); background: var(--secondary); }
+.artwork-artist { position: relative; isolation: isolate; border-radius: 50%; }
+.artwork-artist::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; pointer-events: none; background: radial-gradient(circle at 79% 15%, rgb(255 255 255 / 18%) 0 29%, transparent 29.5%), radial-gradient(circle at 13% 101%, rgb(28 20 74 / 44%) 0 37%, transparent 37.5%), linear-gradient(145deg, rgb(59 49 155 / 24%), rgb(111 42 143 / 34%)), linear-gradient(180deg, transparent 45%, rgb(18 13 42 / 32%)); }
 .artwork img { width: 100%; height: 100%; object-fit: cover; }
 .artwork-fallback { width: 100%; height: 100%; display: grid; place-items: center; background: var(--secondary); color: var(--muted-foreground); }
 .artwork-artist .artwork-fallback { background: var(--accent); color: var(--accent-foreground); }

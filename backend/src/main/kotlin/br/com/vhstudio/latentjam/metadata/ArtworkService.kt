@@ -129,6 +129,7 @@ internal class ArtworkService(
         title: String,
         subtitle: String?,
         background: FallbackArtworkBackground? = null,
+        includeText: Boolean = true,
     ): ArtworkDto? {
         val safeTitle = MetadataNormalizer.display(title) ?: return null
         val safeSubtitle = MetadataNormalizer.display(subtitle)
@@ -138,14 +139,16 @@ internal class ArtworkService(
                 it.artwork.sourceUrl?.startsWith("https://commons.wikimedia.org/") == true &&
                 !it.artwork.license.isNullOrBlank() && !it.artwork.attribution.isNullOrBlank()
         }
-        val bytes = FallbackArtworkRenderer.render(safeTitle, safeSubtitle, reusableBackground?.asset?.bytes)
+        val bytes = FallbackArtworkRenderer.render(safeTitle, safeSubtitle, reusableBackground?.asset?.bytes, includeText)
         val stored = persist(bytes, "image/png")
-        val fingerprint = "v2-${sha256((entityType + "|" + entityId + "|" + artworkType).toByteArray(StandardCharsets.UTF_8))}"
+        val version = if (entityType == "ARTIST" && artworkType == "AVATAR") "v3" else "v2"
+        val fingerprint = "$version-${sha256((entityType + "|" + entityId + "|" + artworkType).toByteArray(StandardCharsets.UTF_8))}"
+        val fallbackDescription = if (entityType == "ARTIST") "This is not an artist portrait." else "This is not the original release cover."
         val attribution = reusableBackground?.let {
             val backgroundLabel = if (it.artwork.type.equals("PHOTO", ignoreCase = true)) "artist photo" else "generic music background"
             "Composite visual created by LatentJam using a $backgroundLabel from Wikimedia Commons. " +
-                "Photo attribution: ${it.artwork.attribution}. This is not the original release cover."
-        } ?: "Visual generated locally by LatentJam; it is not the original release cover."
+                "Photo attribution: ${it.artwork.attribution}. $fallbackDescription"
+        } ?: "Visual generated locally by LatentJam; $fallbackDescription"
         val creator = reusableBackground?.let { "LatentJam; ${it.artwork.creator ?: it.artwork.attribution} (background photo)" } ?: "LatentJam"
         val id = repository.saveArtwork(ArtworkRecord(
             entityType = entityType,
@@ -258,7 +261,7 @@ internal object FallbackArtworkRenderer {
     private const val MAX_BACKGROUND_EDGE = 1024
     private const val MAX_PIXELS = 32_000_000L
 
-    fun render(title: String, subtitle: String?, backgroundBytes: ByteArray? = null): ByteArray {
+    fun render(title: String, subtitle: String?, backgroundBytes: ByteArray? = null, includeText: Boolean = true): ByteArray {
         val seed = MessageDigest.getInstance("SHA-256")
             .digest((title + "|" + subtitle.orEmpty()).toByteArray(StandardCharsets.UTF_8))
         fun color(offset: Int): Color = Color(24 + (seed[offset].toInt() and 0xff) % 120,
@@ -288,17 +291,19 @@ internal object FallbackArtworkRenderer {
             graphics.color = Color(22, 15, 57, 75)
             graphics.fill(Ellipse2D.Double(-SIZE * 0.27, SIZE * 0.55, SIZE * 0.84, SIZE * 0.84))
 
-            graphics.font = Font("SansSerif", Font.BOLD, 38)
-            graphics.color = Color(0, 0, 0, 90)
-            drawWrapped(graphics, title, 38, 312, 440, 47, 3)
-            graphics.color = Color.WHITE
-            drawWrapped(graphics, title, 36, 310, 440, 47, 3)
-            if (!subtitle.isNullOrBlank()) {
-                graphics.font = Font("SansSerif", Font.PLAIN, 21)
-                graphics.color = Color(0, 0, 0, 75)
-                drawWrapped(graphics, subtitle, 38, 422, 440, 28, 2)
-                graphics.color = Color(255, 255, 255, 230)
-                drawWrapped(graphics, subtitle, 36, 420, 440, 28, 2)
+            if (includeText) {
+                graphics.font = Font("SansSerif", Font.BOLD, 38)
+                graphics.color = Color(0, 0, 0, 90)
+                drawWrapped(graphics, title, 38, 312, 440, 47, 3)
+                graphics.color = Color.WHITE
+                drawWrapped(graphics, title, 36, 310, 440, 47, 3)
+                if (!subtitle.isNullOrBlank()) {
+                    graphics.font = Font("SansSerif", Font.PLAIN, 21)
+                    graphics.color = Color(0, 0, 0, 75)
+                    drawWrapped(graphics, subtitle, 38, 422, 440, 28, 2)
+                    graphics.color = Color(255, 255, 255, 230)
+                    drawWrapped(graphics, subtitle, 36, 420, 440, 28, 2)
+                }
             }
         } finally {
             graphics.dispose()
