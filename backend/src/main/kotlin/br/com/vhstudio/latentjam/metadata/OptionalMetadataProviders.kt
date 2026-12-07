@@ -28,6 +28,16 @@ internal data class OptionalAlbumMetadata(
     val coverUrl: String? = null,
     val sourceUrl: String? = null,
     val attribution: String? = null,
+    val releaseGroupMbid: String? = null,
+)
+
+internal data class OptionalArtworkMetadata(
+    val provider: String,
+    val sourceId: String?,
+    val imageUrl: String,
+    val sourceUrl: String?,
+    val attribution: String? = null,
+    val copyright: String? = null,
 )
 
 internal data class OptionalTrackMetadata(
@@ -73,7 +83,45 @@ internal class TheAudioDbProvider(private val http: MetadataHttpClient, private 
             MetadataNormalizer.plainText(row.string("strDescriptionPT") ?: row.string("strDescriptionEN")),
             listOfNotNull(row.string("strGenre"), row.string("strStyle")).flatMap(MetadataNormalizer::splitValues),
             row.string("strAlbumThumb"), "https://www.theaudiodb.com/album/${row.string("idAlbum").orEmpty()}",
-            "TheAudioDB — $title${year?.let { " ($it)" }.orEmpty()} (theaudiodb.com)")
+            "TheAudioDB — $title${year?.let { " ($it)" }.orEmpty()} (theaudiodb.com)",
+            MetadataNormalizer.validMbid(row.string("strMusicBrainzID")))
+    }
+
+    suspend fun searchAlbum(artist: String, album: String): OptionalAlbumMetadata? {
+        if (!config.audioDbEnabled || !config.audioDbConfigured) return null
+        val normalizedArtist = MetadataNormalizer.display(artist) ?: return null
+        val normalizedAlbum = MetadataNormalizer.display(album) ?: return null
+        val key = requireNotNull(config.audioDbApiKey)
+        val cacheKey = "album-search:${privateCacheKey(MetadataNormalizer.key(normalizedArtist) + "|" + MetadataNormalizer.key(normalizedAlbum))}"
+        val uri = URI.create("https://www.theaudiodb.com/api/v1/json/$key/searchalbum.php?s=${encodeQuery(normalizedArtist)}&a=${encodeQuery(normalizedAlbum)}")
+        val rows = http.getJson("THEAUDIODB", uri, 14L * 24 * 3600, limiter, cacheKey = cacheKey)
+            ?.obj()?.get("album")?.array().orEmpty()
+        val matches = rows.mapNotNull { element ->
+            val row = element.obj()
+            val title = MetadataNormalizer.display(row.string("strAlbum")) ?: return@mapNotNull null
+            val creditedArtist = MetadataNormalizer.display(row.string("strArtist")) ?: return@mapNotNull null
+            val titleScore = MetadataMatchScorer.similarity(normalizedAlbum, title)
+            val artistScore = MetadataMatchScorer.similarity(normalizedArtist, creditedArtist)
+            val score = titleScore * 0.65 + artistScore * 0.35
+            if (titleScore < 0.96 || artistScore < 0.90) return@mapNotNull null
+            row to score
+        }.sortedByDescending { it.second }
+        val best = matches.firstOrNull() ?: return null
+        if (matches.drop(1).any { best.second - it.second < 0.03 }) return null
+        val row = best.first
+        val id = row.string("idAlbum")
+        val title = row.string("strAlbum").orEmpty()
+        val year = row.string("intYearReleased")
+        return OptionalAlbumMetadata(
+            provider = "THEAUDIODB",
+            sourceId = id,
+            description = MetadataNormalizer.plainText(row.string("strDescriptionPT") ?: row.string("strDescriptionEN")),
+            genres = listOfNotNull(row.string("strGenre"), row.string("strStyle")).flatMap(MetadataNormalizer::splitValues),
+            coverUrl = row.string("strAlbumThumb"),
+            sourceUrl = "https://www.theaudiodb.com/album/${id.orEmpty()}",
+            attribution = "TheAudioDB — $title${year?.let { " ($it)" }.orEmpty()} (theaudiodb.com)",
+            releaseGroupMbid = MetadataNormalizer.validMbid(row.string("strMusicBrainzID")),
+        )
     }
 
     suspend fun track(recordingMbid: String): OptionalTrackMetadata? {
@@ -148,6 +196,32 @@ internal class FanartProvider(private val http: MetadataHttpClient, private val 
             }
         }
         return result
+    }
+
+    suspend fun albumCover(releaseGroupMbid: String): OptionalArtworkMetadata? {
+        if (!config.fanartEnabled || !config.fanartConfigured) return null
+        val id = MetadataNormalizer.validMbid(releaseGroupMbid) ?: return null
+        val key = requireNotNull(config.fanartApiKey)
+        val uri = URI.create("https://webservice.fanart.tv/v3/music/$id?api_key=${encodeQuery(key)}")
+        val body = http.getJson("FANART", uri, 7L * 24 * 3600, limiter,
+            cacheKey = "album:${privateCacheKey(id + key)}") ?: return null
+        val albumRows = body.obj()["albums"].obj()[id].obj()["albumcover"].array()
+        val selected = albumRows.mapNotNull { element ->
+            val row = element.obj()
+            val image = row.string("url")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            Triple(row.int("likes") ?: 0, row, image)
+        }.maxByOrNull { it.first } ?: return null
+        val row = selected.second
+        val copyright = row.string("copyright")?.takeIf(String::isNotBlank)
+        val copyrightLink = safeWebUrl(row.string("copyright_link"))
+        return OptionalArtworkMetadata(
+            provider = "FANART",
+            sourceId = row.string("id") ?: id,
+            imageUrl = selected.third,
+            sourceUrl = copyrightLink ?: "https://fanart.tv/",
+            attribution = listOfNotNull(copyright, copyrightLink).joinToString(" — ").ifBlank { "Fanart.tv; direitos mantidos por seus titulares" },
+            copyright = copyright,
+        )
     }
 }
 

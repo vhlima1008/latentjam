@@ -48,6 +48,14 @@ internal data class MusicBrainzRelease(
     val tracks: List<ReleaseTrackMetadata>,
 )
 
+internal data class MusicBrainzReleaseGroupCandidate(
+    val id: String,
+    val title: String,
+    val artistCredit: String?,
+    val primaryType: String?,
+    val searchScore: Int?,
+)
+
 internal data class ReleaseTrackMetadata(
     val trackMbid: String?,
     val recordingMbid: String?,
@@ -105,6 +113,26 @@ internal class MusicBrainzProvider(
         }.joinToString(" AND ")
         val body = get("/recording/?query=${encodeQuery(query)}&limit=${limit.coerceIn(1, 20)}&inc=artist-credits+artists+releases+isrcs&fmt=json") ?: return emptyList()
         return body.obj()["recordings"].array().mapNotNull { parseRecording(body, it.obj()) }
+    }
+
+    suspend fun searchReleaseGroups(title: String, artist: String?, limit: Int = 10): List<MusicBrainzReleaseGroupCandidate> {
+        val query = buildList {
+            add("releasegroup:\"${lucene(title)}\"")
+            artist?.takeIf(String::isNotBlank)?.let { add("artist:\"${lucene(it)}\"") }
+        }.joinToString(" AND ")
+        val body = get("/release-group/?query=${encodeQuery(query)}&limit=${limit.coerceIn(1, 20)}&fmt=json") ?: return emptyList()
+        return body.obj()["release-groups"].array().mapNotNull { element ->
+            val row = element.obj()
+            val id = MetadataNormalizer.validMbid(row.string("id")) ?: return@mapNotNull null
+            val name = MetadataNormalizer.display(row.string("title")) ?: return@mapNotNull null
+            MusicBrainzReleaseGroupCandidate(
+                id = id,
+                title = name,
+                artistCredit = artistCredit(row["artist-credit"]),
+                primaryType = MetadataNormalizer.display(row.string("primary-type")),
+                searchScore = row.int("score"),
+            )
+        }
     }
 
     suspend fun release(id: String): MusicBrainzRelease? {

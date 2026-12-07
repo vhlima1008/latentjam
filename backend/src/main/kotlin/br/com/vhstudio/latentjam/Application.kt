@@ -30,7 +30,7 @@ fun main(args: Array<String>) {
         return
     }
     require(args.isEmpty()) { "Unknown command" }
-    embeddedServer(CIO, host = "0.0.0.0", port = config.port) { latentJamModule(config) }.start(wait = true)
+    embeddedServer(CIO, host = config.host, port = config.port) { latentJamModule(config) }.start(wait = true)
 }
 
 private fun provisionOwner(config: AppConfig) {

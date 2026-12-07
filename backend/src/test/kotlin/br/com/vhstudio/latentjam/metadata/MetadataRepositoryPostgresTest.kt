@@ -4,17 +4,145 @@
  */
 package br.com.vhstudio.latentjam.metadata
 
+import br.com.vhstudio.latentjam.MetadataConfig
 import br.com.vhstudio.latentjam.music.CatalogRepository
 import br.com.vhstudio.latentjam.music.TrackRecord
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.postgresql.ds.PGSimpleDataSource
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URI
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.UUID
+import javax.imageio.ImageIO
+import java.awt.image.BufferedImage
 import kotlin.test.assertEquals
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MetadataRepositoryPostgresTest {
     @Test
-    fun `track artwork falls back to artwork from its linked album`() {
+    fun `Commons artwork is validated stored locally and retains source attribution`() {
+        val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
+        assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+
+        val dataSource = PGSimpleDataSource().apply {
+            setURL(jdbcUrl)
+            System.getenv("LATENTJAM_TEST_DATABASE_USER")?.let(::setUser)
+            System.getenv("LATENTJAM_TEST_DATABASE_PASSWORD")?.let(::setPassword)
+        }
+        val cachePath = Files.createTempDirectory("latentjam-commons-artwork-test-")
+        val repository = MetadataRepository(dataSource, CatalogRepository(dataSource))
+        val config = MetadataConfig(
+            enabled = true,
+            musicBrainzEnabled = true,
+            musicBrainzUserAgent = "LatentJamWebTest/1.0 (https://example.org/latentjam)",
+            coverArtArchiveEnabled = true,
+            wikidataEnabled = true,
+            wikipediaEnabled = true,
+            wikipediaLanguage = "en",
+            wikimediaCommonsEnabled = true,
+            wikimediaMaxResults = 20,
+            wikimediaMinImageWidth = 500,
+            wikimediaMaxDownloadBytes = 15 * 1024 * 1024,
+            audioDbEnabled = false,
+            audioDbApiKey = null,
+            lastFmEnabled = false,
+            lastFmApiKey = null,
+            fanartEnabled = false,
+            fanartApiKey = null,
+            acoustIdEnabled = false,
+            acoustIdApiKey = null,
+            acoustIdUserKey = null,
+            workerConcurrency = 1,
+            cachePath = cachePath,
+            language = "en",
+            autoEnrich = false,
+            requestTimeoutSeconds = 5,
+        )
+        val artworkService = ArtworkService(config, MetadataHttpClient(config, repository, ProviderHealth(repository)), repository)
+        val entityId = UUID.randomUUID().toString()
+        val invalidEntityId = UUID.randomUUID().toString()
+        val pngBytes = ByteArrayOutputStream().use { output ->
+            ImageIO.write(BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", output)
+            output.toByteArray()
+        }
+        val image = CommonsImage(
+            filename = "LatentJam Test Artist portrait.png",
+            imageUrl = URI.create("https://upload.wikimedia.org/wikipedia/commons/test.png"),
+            pageUrl = "https://commons.wikimedia.org/wiki/File:LatentJam_Test_Artist_portrait.png",
+            thumbnailUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/test.png",
+            mimeType = "image/png",
+            width = 32,
+            height = 32,
+            creator = "Test Photographer",
+            credit = "Test credit",
+            license = "CC BY 4.0",
+            licenseUrl = "https://creativecommons.org/licenses/by/4.0/",
+            attribution = "Test Photographer; Test credit",
+            reusable = true,
+        )
+
+        try {
+            val saved = assertNotNull(artworkService.saveCommons(
+                "ARTIST", entityId, "PHOTO", image,
+                ImagePayload(pngBytes, "image/png", URI.create("https://upload.wikimedia.org/wikipedia/commons/test.png")),
+                0.91,
+            ))
+            assertEquals("WIKIMEDIA_COMMONS", saved.provider)
+            assertEquals("CC BY 4.0", saved.license)
+            assertEquals("Test Photographer; Test credit", saved.attribution)
+            assertTrue(saved.storageAllowed)
+
+            val stored = assertNotNull(repository.artworkAsset(UUID.fromString(saved.id)))
+            val relativePath = assertNotNull(stored.relativePath)
+            assertTrue(stored.storageAllowed)
+            assertContentEquals(pngBytes, Files.readAllBytes(cachePath.resolve(relativePath)))
+            assertEquals(
+                MessageDigest.getInstance("SHA-256").digest(pngBytes).joinToString("") { "%02x".format(it) },
+                stored.sha256,
+            )
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("SELECT source_url, license, attribution, storage_allowed FROM metadata_sources WHERE entity_type='ARTIST' AND entity_id=? AND field_name='artwork'").use {
+                    it.setString(1, entityId)
+                    it.executeQuery().use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals(image.pageUrl, rows.getString(1))
+                        assertEquals("CC BY 4.0", rows.getString(2))
+                        assertEquals(image.attribution, rows.getString(3))
+                        assertTrue(rows.getBoolean(4))
+                    }
+                }
+            }
+
+            assertFailsWith<IOException> {
+                artworkService.saveCommons(
+                    "ARTIST", invalidEntityId, "PHOTO", image.copy(filename = "invalid.png"),
+                    ImagePayload(byteArrayOf(1, 2, 3), "image/png", URI.create("https://upload.wikimedia.org/wikipedia/commons/test.png")),
+                    0.91,
+                )
+            }
+            assertNull(repository.artworkForEntity("ARTIST", invalidEntityId, "PHOTO"))
+        } finally {
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM metadata_sources WHERE entity_type='ARTIST' AND entity_id IN (?,?)").use {
+                    it.setString(1, entityId); it.setString(2, invalidEntityId); it.executeUpdate()
+                }
+                connection.prepareStatement("DELETE FROM metadata_artwork WHERE entity_type='ARTIST' AND entity_id IN (?,?)").use {
+                    it.setString(1, entityId); it.setString(2, invalidEntityId); it.executeUpdate()
+                }
+            }
+            Files.walk(cachePath).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+        }
+    }
+
+    @Test
+    fun `track artwork falls back to its linked album before artist photo`() {
         val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
         assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
 
@@ -51,6 +179,8 @@ class MetadataRepositoryPostgresTest {
         )
         val repository = MetadataRepository(dataSource, CatalogRepository(dataSource))
         var albumId: UUID? = null
+        var albumArtId: UUID? = null
+        var artistArtId: UUID? = null
 
         try {
             dataSource.connection.use { connection ->
@@ -79,23 +209,39 @@ class MetadataRepositoryPostgresTest {
                     it.executeQuery().use { rows -> check(rows.next()); albumId = rows.getObject(1, UUID::class.java) }
                 }
             }
-            val artId = repository.saveArtwork(ArtworkRecord(
+            albumArtId = repository.saveArtwork(ArtworkRecord(
                 entityType = "ALBUM", entityId = requireNotNull(albumId).toString(), artworkType = "COVER", provider = "TEST",
                 externalId = suffix, imageUrl = "https://images.example.test/$suffix.jpg", mimeType = "image/jpeg", primary = true,
+            ))
+            artistArtId = repository.saveArtwork(ArtworkRecord(
+                entityType = "ARTIST", entityId = artistId.toString(), artworkType = "PHOTO", provider = "TEST",
+                externalId = suffix, imageUrl = "https://images.example.test/$suffix-artist.jpg", mimeType = "image/jpeg", primary = true,
             ))
 
             val coverUrls = repository.coverArtworkUrls(listOf(trackId))
             val details = repository.track(trackId)
 
-            assertEquals("/api/artwork/$artId", coverUrls[trackId])
-            assertEquals(artId.toString(), details?.artwork?.id)
+            assertEquals("/api/artwork/$albumArtId", coverUrls[trackId])
+            assertEquals(albumArtId.toString(), details?.artwork?.id)
             assertEquals("COVER", details?.artwork?.type)
+
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, albumArtId); it.executeUpdate() }
+            }
+            assertEquals("/api/artwork/$artistArtId", repository.coverArtworkUrls(listOf(trackId))[trackId])
+            assertEquals(artistArtId.toString(), repository.track(trackId)?.artwork?.id)
+            assertEquals("PHOTO", repository.track(trackId)?.artwork?.type)
         } finally {
             albumId?.let { id ->
                 dataSource.connection.use { connection ->
                     connection.prepareStatement("DELETE FROM metadata_artwork WHERE entity_type='ALBUM' AND entity_id=? AND provider='TEST'").use {
                         it.setString(1, id.toString()); it.executeUpdate()
                     }
+                }
+            }
+            artistArtId?.let { id ->
+                dataSource.connection.use { connection ->
+                    connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, id); it.executeUpdate() }
                 }
             }
             dataSource.connection.use { connection ->

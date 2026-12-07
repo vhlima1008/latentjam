@@ -134,45 +134,101 @@ internal data class CommonsImage(
     val licenseUrl: String?,
     val attribution: String?,
     val reusable: Boolean,
+    val description: String? = null,
+    val categories: List<String> = emptyList(),
 )
 
-internal class WikimediaCommonsProvider(private val http: MetadataHttpClient) {
-    private val limiter = ProviderRateLimiter(Duration.ofMillis(500))
+internal class WikimediaCommonsProvider(
+    private val http: MetadataHttpClient,
+    private val maxResults: Int = 20,
+    private val minImageWidth: Int = 500,
+    private val maxDownloadBytes: Int = MetadataHttpClient.MAX_IMAGE_BYTES,
+    private val language: String = "pt",
+) {
+    // Commons asks clients to avoid high-rate traffic. API, exact-file lookups, and
+    // image downloads all share one limiter, including when the worker is concurrent.
+    private val limiter = ProviderRateLimiter(Duration.ofSeconds(1))
 
     suspend fun image(filename: String): CommonsImage? {
         val cleanName = MetadataNormalizer.display(filename)?.take(512)?.takeIf { !it.contains('\u0000') } ?: return null
-        val title = "File:$cleanName"
-        val query = "action=query&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=640&titles=${encodeQuery(title)}&format=json&formatversion=2"
-        val body = http.getJson("WIKIMEDIA_COMMONS", URI.create("https://commons.wikimedia.org/w/api.php?$query"), 30L * 24 * 3600, limiter) ?: return null
-        val page = body.obj()["query"].obj()["pages"].array().firstOrNull()?.obj() ?: return null
+        return fileInfo(cleanName)?.takeIf { it.width != null && it.width >= minImageWidth }
+    }
+
+    suspend fun search(queryText: String): List<CommonsImage> {
+        val query = MetadataNormalizer.display(queryText)?.take(240)?.takeIf(String::isNotBlank) ?: return emptyList()
+        val limit = maxResults.coerceIn(1, 50)
+        val params = "action=query&generator=search&gsrnamespace=6&gsrlimit=$limit&gsrsearch=${encodeQuery(query)}" +
+            "&prop=imageinfo%7Ccategories%7Cinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=800" +
+            "&inprop=url&cllimit=30&clshow=%21hidden&iiextmetadatalanguage=${encodeQuery(language)}" +
+            "&format=json&formatversion=2"
+        val cacheSeconds = 14L * 24 * 3600
+        val body = http.getJson("WIKIMEDIA_COMMONS", commonsApi(params), cacheSeconds, limiter) ?: return emptyList()
+        val pages = body.obj()["query"].obj()["pages"].array()
+        return pages.mapNotNull { page -> parseImage(page.obj()) }
+            .filter { it.width != null && it.width >= minImageWidth }
+    }
+
+    suspend fun download(image: CommonsImage): ImagePayload = http.getImage(
+        image.thumbnailUrl?.let { runCatching { URI.create(it) }.getOrNull() } ?: image.imageUrl,
+        setOf("wikimedia.org"), maxDownloadBytes, "WIKIMEDIA_COMMONS", limiter,
+    )
+
+    private suspend fun fileInfo(filename: String): CommonsImage? {
+        val title = if (filename.startsWith("File:", true)) filename else "File:$filename"
+        val params = "action=query&prop=imageinfo%7Ccategories%7Cinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=800" +
+            "&inprop=url&cllimit=30&clshow=%21hidden&iiextmetadatalanguage=${encodeQuery(language)}" +
+            "&titles=${encodeQuery(title)}&format=json&formatversion=2"
+        val body = http.getJson("WIKIMEDIA_COMMONS", commonsApi(params), 30L * 24 * 3600, limiter) ?: return null
+        return body.obj()["query"].obj()["pages"].array().firstOrNull()?.obj()?.let(::parseImage)
+    }
+
+    private fun commonsApi(params: String) = URI.create("https://commons.wikimedia.org/w/api.php?$params&maxlag=5")
+
+    private fun parseImage(page: JsonObject): CommonsImage? = CommonsImageMetadataParser.parse(page)
+}
+
+internal object CommonsImageMetadataParser {
+    private val supportedMime = setOf("image/jpeg", "image/png", "image/gif")
+
+    fun parse(page: JsonObject): CommonsImage? {
+        val title = MetadataNormalizer.display(page.string("title")) ?: return null
+        if (!title.startsWith("File:", ignoreCase = true)) return null
         val info = page["imageinfo"].array().firstOrNull()?.obj() ?: return null
-        val imageUrl = info.string("thumburl") ?: info.string("url") ?: return null
-        val uri = runCatching { URI.create(imageUrl) }.getOrNull() ?: return null
-        val mime = (info.string("thumbmime") ?: info.string("mime") ?: "").lowercase()
-        if (mime !in setOf("image/jpeg", "image/png", "image/gif")) return null
+        val original = info.string("url")?.let { runCatching { URI.create(it) }.getOrNull() } ?: return null
+        val thumbnail = info.string("thumburl")?.takeIf { safeHttpsHost(it, "wikimedia.org") }
+        if (!safeHttpsHost(original.toString(), "wikimedia.org")) return null
+        val originalMime = info.string("mime")?.lowercase() ?: return null
+        val thumbnailMime = info.string("thumbmime")?.lowercase() ?: originalMime
+        if (originalMime !in supportedMime || thumbnailMime !in supportedMime) return null
         val metadata = info["extmetadata"].obj()
-        val license = metadata.metaValue("LicenseShortName")
-        val restrictions = metadata.metaValue("Restrictions")
+        val license = metadata.metaValue("LicenseShortName")?.let(MetadataNormalizer::plainText)?.take(160)
+        val rawLicenseUrl = metadata.metaValue("LicenseUrl")?.let(MetadataNormalizer::plainText)?.take(1000)
+        val licenseUrl = rawLicenseUrl?.takeIf { safeHttpsHost(it, "creativecommons.org") || safeHttpsHost(it, "commons.wikimedia.org") }
+        val restrictions = metadata.metaValue("Restrictions")?.let(MetadataNormalizer::plainText)
         val creator = metadata.metaValue("Artist")?.let(MetadataNormalizer::plainText)
         val credit = metadata.metaValue("Credit")?.let(MetadataNormalizer::plainText)
-        val customAttribution = metadata.metaValue("Attribution")?.let(MetadataNormalizer::plainText)
-        val attribution = customAttribution ?: listOfNotNull(creator, credit).distinct().joinToString("; ").ifBlank { null }
-        val reusable = isReusableLicense(license) && restrictions.isNullOrBlank() &&
-            (!requiresAttribution(license) || !attribution.isNullOrBlank())
-        val ext = URI.create("https://commons.wikimedia.org/wiki/${encodeQuery(title).replace("+", "_")}").toString()
-        return CommonsImage(cleanName, uri, ext, info.string("thumburl"), mime,
-            info.int("thumbwidth") ?: info.int("width"), info.int("thumbheight") ?: info.int("height"), creator, credit, license,
-            metadata.metaValue("LicenseUrl"), attribution, reusable)
+        val explicitAttribution = metadata.metaValue("Attribution")?.let(MetadataNormalizer::plainText)
+        val attribution = explicitAttribution ?: listOfNotNull(creator, credit).distinct().joinToString("; ").ifBlank { null }
+        val reusable = (rawLicenseUrl == null || licenseUrl != null) &&
+            CommonsArtworkLicense.isStorable(license, licenseUrl, restrictions, attribution)
+        val pageUrl = page.string("fullurl")?.takeIf { safeHttpsHost(it, "commons.wikimedia.org") }
+            ?: "https://commons.wikimedia.org/wiki/${encodeQuery(title.replace(' ', '_'))}"
+        val description = metadata.metaValue("ImageDescription")?.let(MetadataNormalizer::plainText)
+            ?: metadata.metaValue("ObjectName")?.let(MetadataNormalizer::plainText)
+        val categories = page["categories"].array().mapNotNull { it.obj().string("title") }
+            .mapNotNull(MetadataNormalizer::display).distinctBy(MetadataNormalizer::key).take(30)
+        return CommonsImage(
+            filename = title.substringAfter(':'), imageUrl = original, pageUrl = pageUrl,
+            thumbnailUrl = thumbnail, mimeType = thumbnailMime, width = info.int("width"), height = info.int("height"),
+            creator = creator, credit = credit, license = license, licenseUrl = licenseUrl,
+            attribution = attribution, reusable = reusable, description = description, categories = categories,
+        )
     }
 
     private fun JsonObject.metaValue(key: String): String? = this[key].obj().string("value")
 
-    private fun isReusableLicense(value: String?): Boolean {
-        val normalized = value?.lowercase()?.replace("-", " ")?.replace("_", " ")?.trim().orEmpty()
-        return normalized.contains("cc0") || normalized.contains("public domain") ||
-            (normalized.contains("cc by") && normalized.contains("sa").not() && normalized.contains("nc").not() && normalized.contains("nd").not()) ||
-            (normalized.contains("cc by sa") && !normalized.contains("nc") && !normalized.contains("nd"))
-    }
-
-    private fun requiresAttribution(value: String?): Boolean = value?.lowercase()?.let { "cc by" in it && "cc0" !in it && "public domain" !in it } == true
+    private fun safeHttpsHost(value: String, suffix: String): Boolean = runCatching {
+        URI.create(value).let { uri -> uri.scheme == "https" && uri.userInfo == null && (uri.port == -1 || uri.port == 443) &&
+            uri.host?.lowercase()?.let { it == suffix || it.endsWith(".$suffix") } == true }
+    }.getOrDefault(false)
 }

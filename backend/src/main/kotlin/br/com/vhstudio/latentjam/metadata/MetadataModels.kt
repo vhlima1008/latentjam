@@ -199,6 +199,14 @@ internal data class ArtworkDto(
     val selectedManually: Boolean = false,
 )
 
+internal data class ArtworkFallbackTarget(
+    val entityType: String,
+    val entityId: String,
+    val artworkType: String,
+    val title: String,
+    val subtitle: String?,
+)
+
 @Serializable
 internal data class ArtistCreditDto(
     val artistId: String? = null,

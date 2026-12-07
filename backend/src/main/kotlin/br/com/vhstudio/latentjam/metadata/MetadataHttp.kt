@@ -110,6 +110,13 @@ internal class MetadataHttpClient(
                 when (response.statusCode()) {
                     in 200..299 -> {
                         val parsed = runCatching { json.parseToJsonElement(body) }.getOrElse { throw IOException("Invalid JSON from provider $provider") }
+                        val apiError = parsed.obj()["error"].obj()
+                        val errorCode = apiError.string("code")
+                        if (errorCode in TRANSIENT_API_ERRORS) {
+                            health.failure(provider, "API error $errorCode")
+                            throw ProviderUnavailableException("Provider $provider is temporarily unavailable",
+                                retryAfter(response.headers().firstValue("Retry-After").orElse(null)))
+                        }
                         val effectiveTtl = cacheTtlSeconds(ttlSeconds, response.headers().firstValue("Cache-Control").orElse(null), response.headers().firstValue("Expires").orElse(null))
                         if (effectiveTtl > 0) repository.recordProviderCache(provider, key, response.statusCode(), body, effectiveTtl, response.headers().firstValue("ETag").orElse(null), response.headers().firstValue("Last-Modified").orElse(null))
                         health.success(provider)
@@ -124,6 +131,12 @@ internal class MetadataHttpClient(
                         val retry = retryAfter(response.headers().firstValue("Retry-After").orElse(null))
                         health.rateLimited(provider, retry)
                         throw ProviderRateLimitException(retry)
+                    }
+                    408 -> {
+                        response.body().close()
+                        val retry = retryAfter(response.headers().firstValue("Retry-After").orElse(null))
+                        health.failure(provider, "HTTP 408")
+                        throw ProviderUnavailableException("Provider $provider request timed out", retry)
                     }
                     in 500..599 -> {
                         val retry = retryAfter(response.headers().firstValue("Retry-After").orElse(null)).takeIf { response.headers().firstValue("Retry-After").isPresent }
@@ -146,10 +159,17 @@ internal class MetadataHttpClient(
         }
     }
 
-    suspend fun getImage(uri: URI, allowedHosts: Set<String>, maxBytes: Int = MAX_IMAGE_BYTES, provider: String = "ARTWORK"): ImagePayload {
+    suspend fun getImage(
+        uri: URI,
+        allowedHosts: Set<String>,
+        maxBytes: Int = MAX_IMAGE_BYTES,
+        provider: String = "ARTWORK",
+        limiter: ProviderRateLimiter? = null,
+    ): ImagePayload {
         var current = uri
         for (redirectCount in 0..MAX_REDIRECTS) {
             validateUri("ARTWORK", current, allowedHosts)
+            limiter?.acquire()
             val request = HttpRequest.newBuilder(current).timeout(Duration.ofSeconds(config.requestTimeoutSeconds))
                 .header("User-Agent", appUserAgent)
                 .header("Accept", "image/jpeg,image/png,image/webp,image/gif")
@@ -170,16 +190,23 @@ internal class MetadataHttpClient(
                 response.body().close()
                 throw ProviderRateLimitException(retry)
             }
+            if (status == 408 || status in 500..599) {
+                val retry = retryAfter(response.headers().firstValue("Retry-After").orElse(null))
+                    .takeIf { response.headers().firstValue("Retry-After").isPresent }
+                response.body().close()
+                health.failure(provider, "HTTP $status")
+                throw ProviderUnavailableException("Artwork provider is temporarily unavailable (HTTP $status)", retry)
+            }
             if (status !in 200..299) {
                 response.body().close()
                 health.failure(provider, "HTTP $status")
                 throw IOException("Artwork provider returned HTTP $status")
             }
             val contentLength = response.headers().firstValueAsLong("Content-Length").orElse(-1)
-            if (contentLength > maxBytes) { response.body().close(); throw IOException("Artwork exceeds size limit") }
+            if (contentLength > maxBytes) { response.body().close(); health.failure(provider, "image exceeds configured size limit"); throw IOException("Artwork exceeds size limit") }
             val bytes = response.body().use { readBounded(it, maxBytes) }
             val type = response.headers().firstValue("Content-Type").orElse("").substringBefore(';').lowercase()
-            if (type !in ALLOWED_IMAGE_MIME) throw IOException("Unsupported artwork content type")
+            if (type !in ALLOWED_IMAGE_MIME) { health.failure(provider, "unsupported artwork MIME type"); throw IOException("Unsupported artwork content type") }
             health.success(provider)
             return ImagePayload(bytes, type, current)
         }
@@ -233,16 +260,18 @@ internal class MetadataHttpClient(
 
     companion object {
         const val MAX_JSON_BYTES = 2 * 1024 * 1024
-        const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
+        const val MAX_IMAGE_BYTES = 15 * 1024 * 1024
         const val MAX_REDIRECTS = 4
         const val MAX_RETRY_SECONDS = 3600L
         const val DEFAULT_RETRY_SECONDS = 30L
         const val NEGATIVE_CACHE_SECONDS = 7 * 24 * 3600L
         private val ALLOWED_IMAGE_MIME = setOf("image/jpeg", "image/png", "image/gif")
+        private val TRANSIENT_API_ERRORS = setOf("maxlag", "ratelimited", "readonly", "internal_api_error_DBConnectionError", "internal_api_error_DBQueryError")
         private val PROVIDER_HOSTS = mapOf(
             "MUSICBRAINZ" to setOf("musicbrainz.org"),
             "COVER_ART_ARCHIVE" to setOf("coverartarchive.org"),
             "WIKIDATA" to setOf("wikidata.org"),
+            "WIKIPEDIA" to setOf("wikipedia.org"),
             "WIKIMEDIA_COMMONS" to setOf("wikimedia.org"),
             "THEAUDIODB" to setOf("theaudiodb.com"),
             "LASTFM" to setOf("audioscrobbler.com"),

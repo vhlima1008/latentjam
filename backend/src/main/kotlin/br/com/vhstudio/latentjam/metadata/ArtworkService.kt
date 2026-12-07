@@ -11,9 +11,17 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.charset.StandardCharsets
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.time.Instant
+import java.awt.Color
+import java.awt.Font
+import java.awt.GradientPaint
+import java.awt.RenderingHints
+import java.awt.geom.Ellipse2D
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
 
 internal data class ArtworkAsset(
@@ -21,6 +29,11 @@ internal data class ArtworkAsset(
     val mimeType: String,
     val etag: String,
     val storageAllowed: Boolean,
+)
+
+internal data class FallbackArtworkBackground(
+    val asset: ArtworkAsset,
+    val artwork: ArtworkDto,
 )
 
 internal data class StoredArtwork(
@@ -45,25 +58,35 @@ internal class ArtworkService(
         require(!Files.isSymbolicLink(config.cachePath)) { "Artwork cache directory must not be a symbolic link" }
     }
 
-    suspend fun saveCommons(entityType: String, entityId: String, image: CommonsImage): ArtworkDto? {
+    fun saveCommons(
+        entityType: String,
+        entityId: String,
+        artworkType: String,
+        image: CommonsImage,
+        payload: ImagePayload,
+        confidence: Double,
+    ): ArtworkDto? {
         if (!image.reusable) {
             repository.saveSource(SourceRecord(entityType, entityId, "artworkLicense", "WIKIMEDIA_COMMONS", image.filename,
                 image.pageUrl, license = image.license, attribution = image.attribution, storageAllowed = false, verified = true))
             return null
         }
-        val remote = http.getImage(image.thumbnailUrl?.let(URI::create) ?: image.imageUrl, setOf("wikimedia.org"), provider = "WIKIMEDIA_COMMONS")
-        val stored = persist(remote.bytes, remote.mimeType)
+        if (payload.bytes.isEmpty() || payload.bytes.size > config.wikimediaMaxDownloadBytes ||
+            payload.mimeType != image.mimeType || payload.finalUri.host?.lowercase()?.let { it == "wikimedia.org" || it.endsWith(".wikimedia.org") } != true) {
+            throw IOException("Commons artwork download failed validation")
+        }
+        val stored = persist(payload.bytes, payload.mimeType)
         val artwork = ArtworkRecord(
-            entityType = entityType, entityId = entityId, artworkType = if (entityType == "ARTIST") "PHOTO" else "COVER",
+            entityType = entityType, entityId = entityId, artworkType = artworkType,
             provider = "WIKIMEDIA_COMMONS", externalId = image.filename, sourceUrl = image.pageUrl,
-            imageUrl = image.thumbnailUrl ?: image.imageUrl.toString(), cachePath = stored.relativePath,
-            mimeType = remote.mimeType, width = stored.width, height = stored.height, sha256 = stored.sha256,
+            imageUrl = image.imageUrl.toString(), cachePath = stored.relativePath,
+            mimeType = payload.mimeType, width = stored.width, height = stored.height, sha256 = stored.sha256,
             creator = image.creator, attribution = image.attribution ?: image.creator, license = image.license,
             licenseUrl = image.licenseUrl, storageAllowed = true, primary = true,
         )
         val id = repository.saveArtwork(artwork)
         repository.saveSource(SourceRecord(entityType, entityId, "artwork", "WIKIMEDIA_COMMONS", image.filename, image.pageUrl,
-            1.0, image.license, artwork.attribution, true, true))
+            confidence.coerceIn(0.0, 1.0), image.license, artwork.attribution, true, true))
         return repository.artwork(id)
     }
 
@@ -95,6 +118,56 @@ internal class ArtworkService(
         ))
         repository.saveSource(SourceRecord(entityType, entityId, "artwork", provider, externalId, sourceUrl,
             0.8, license, attribution, storageAllowed, true))
+        return repository.artwork(id)
+    }
+
+    /** Supplies a locally generated visual when every cover source misses. */
+    fun saveFallback(
+        entityType: String,
+        entityId: String,
+        artworkType: String,
+        title: String,
+        subtitle: String?,
+        background: FallbackArtworkBackground? = null,
+    ): ArtworkDto? {
+        val safeTitle = MetadataNormalizer.display(title) ?: return null
+        val safeSubtitle = MetadataNormalizer.display(subtitle)
+        val reusableBackground = background?.takeIf {
+            it.asset.storageAllowed && it.artwork.storageAllowed &&
+                it.artwork.provider.equals("WIKIMEDIA_COMMONS", ignoreCase = true) &&
+                it.artwork.sourceUrl?.startsWith("https://commons.wikimedia.org/") == true &&
+                !it.artwork.license.isNullOrBlank() && !it.artwork.attribution.isNullOrBlank()
+        }
+        val bytes = FallbackArtworkRenderer.render(safeTitle, safeSubtitle, reusableBackground?.asset?.bytes)
+        val stored = persist(bytes, "image/png")
+        val fingerprint = "v2-${sha256((entityType + "|" + entityId + "|" + artworkType).toByteArray(StandardCharsets.UTF_8))}"
+        val attribution = reusableBackground?.let {
+            val backgroundLabel = if (it.artwork.type.equals("PHOTO", ignoreCase = true)) "artist photo" else "generic music background"
+            "Composite visual created by LatentJam using a $backgroundLabel from Wikimedia Commons. " +
+                "Photo attribution: ${it.artwork.attribution}. This is not the original release cover."
+        } ?: "Visual generated locally by LatentJam; it is not the original release cover."
+        val creator = reusableBackground?.let { "LatentJam; ${it.artwork.creator ?: it.artwork.attribution} (background photo)" } ?: "LatentJam"
+        val id = repository.saveArtwork(ArtworkRecord(
+            entityType = entityType,
+            entityId = entityId,
+            artworkType = artworkType,
+            provider = "LATENTJAM_FALLBACK",
+            externalId = fingerprint,
+            sourceUrl = reusableBackground?.artwork?.sourceUrl,
+            cachePath = stored.relativePath,
+            mimeType = "image/png",
+            width = stored.width,
+            height = stored.height,
+            sha256 = stored.sha256,
+            creator = creator,
+            attribution = attribution,
+            license = reusableBackground?.artwork?.license ?: "LatentJam generated fallback",
+            licenseUrl = reusableBackground?.artwork?.licenseUrl,
+            storageAllowed = true,
+            primary = false,
+        ))
+        repository.saveSource(SourceRecord(entityType, entityId, "artwork", "LATENTJAM_FALLBACK", fingerprint,
+            reusableBackground?.artwork?.sourceUrl, null, reusableBackground?.artwork?.license ?: "LatentJam generated fallback", attribution, true, true))
         return repository.artwork(id)
     }
 
@@ -177,4 +250,194 @@ internal class ArtworkService(
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     companion object { private const val MAX_PIXELS = 32_000_000L }
+}
+
+/** A LatentJam-style card that can use a verified local artist photo without losing its attribution. */
+internal object FallbackArtworkRenderer {
+    private const val SIZE = 512
+    private const val MAX_BACKGROUND_EDGE = 1024
+    private const val MAX_PIXELS = 32_000_000L
+
+    fun render(title: String, subtitle: String?, backgroundBytes: ByteArray? = null): ByteArray {
+        val seed = MessageDigest.getInstance("SHA-256")
+            .digest((title + "|" + subtitle.orEmpty()).toByteArray(StandardCharsets.UTF_8))
+        fun color(offset: Int): Color = Color(24 + (seed[offset].toInt() and 0xff) % 120,
+            24 + (seed[offset + 1].toInt() and 0xff) % 120, 32 + (seed[offset + 2].toInt() and 0xff) % 120)
+
+        val image = BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            val background = backgroundBytes?.let(::decodeBackground)
+            if (background != null) {
+                drawCoverCrop(graphics, background)
+                graphics.paint = GradientPaint(0f, 0f, Color(55, 43, 141, 142), SIZE.toFloat(), SIZE.toFloat(), Color(105, 45, 135, 150))
+                graphics.fillRect(0, 0, SIZE, SIZE)
+                background.flush()
+            } else {
+                graphics.paint = GradientPaint(0f, 0f, color(0), SIZE.toFloat(), SIZE.toFloat(), color(8))
+                graphics.fillRect(0, 0, SIZE, SIZE)
+            }
+
+            graphics.paint = GradientPaint(0f, SIZE * 0.50f, Color(17, 13, 46, 0), 0f, SIZE.toFloat(), Color(21, 13, 44, 115))
+            graphics.fillRect(0, 0, SIZE, SIZE)
+            graphics.color = Color(255, 255, 255, 30)
+            graphics.fill(Ellipse2D.Double(SIZE * 0.42, -SIZE * 0.22, SIZE * 0.82, SIZE * 0.82))
+            graphics.color = Color(22, 15, 57, 75)
+            graphics.fill(Ellipse2D.Double(-SIZE * 0.27, SIZE * 0.55, SIZE * 0.84, SIZE * 0.84))
+
+            graphics.font = Font("SansSerif", Font.BOLD, 38)
+            graphics.color = Color(0, 0, 0, 90)
+            drawWrapped(graphics, title, 38, 312, 440, 47, 3)
+            graphics.color = Color.WHITE
+            drawWrapped(graphics, title, 36, 310, 440, 47, 3)
+            if (!subtitle.isNullOrBlank()) {
+                graphics.font = Font("SansSerif", Font.PLAIN, 21)
+                graphics.color = Color(0, 0, 0, 75)
+                drawWrapped(graphics, subtitle, 38, 422, 440, 28, 2)
+                graphics.color = Color(255, 255, 255, 230)
+                drawWrapped(graphics, subtitle, 36, 420, 440, 28, 2)
+            }
+        } finally {
+            graphics.dispose()
+        }
+        return ByteArrayOutputStream().use { output ->
+            check(ImageIO.write(image, "png", output)) { "PNG fallback encoder is unavailable" }
+            output.toByteArray()
+        }
+    }
+
+    private fun decodeBackground(bytes: ByteArray): BufferedImage? {
+        if (bytes.isEmpty() || bytes.size > MetadataHttpClient.MAX_IMAGE_BYTES) return null
+        val stream = ImageIO.createImageInputStream(ByteArrayInputStream(bytes)) ?: return null
+        stream.use {
+            val reader = ImageIO.getImageReaders(it).asSequence().firstOrNull() ?: return null
+            reader.input = it
+            try {
+                val width = reader.getWidth(0)
+                val height = reader.getHeight(0)
+                if (width !in 1..8192 || height !in 1..8192 || width.toLong() * height > MAX_PIXELS) return null
+                val sample = ((maxOf(width, height) + MAX_BACKGROUND_EDGE - 1) / MAX_BACKGROUND_EDGE).coerceAtLeast(1)
+                val parameters = reader.defaultReadParam.apply { setSourceSubsampling(sample, sample, 0, 0) }
+                return reader.read(0, parameters)
+            } catch (_: Exception) {
+                return null
+            } finally {
+                reader.dispose()
+            }
+        }
+    }
+
+    private fun drawCoverCrop(graphics: java.awt.Graphics2D, source: BufferedImage) {
+        val scale = maxOf(SIZE.toDouble() / source.width, SIZE.toDouble() / source.height)
+        val width = kotlin.math.ceil(source.width * scale).toInt()
+        val height = kotlin.math.ceil(source.height * scale).toInt()
+        graphics.drawImage(source, (SIZE - width) / 2, (SIZE - height) / 2, width, height, null)
+    }
+
+    private fun drawWrapped(graphics: java.awt.Graphics2D, value: String, x: Int, y: Int, maxWidth: Int, lineHeight: Int, maxLines: Int) {
+        val words = value.split(Regex("\\s+")).filter(String::isNotBlank)
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (word in words) {
+            val next = if (current.isEmpty()) word else "$current $word"
+            if (current.isNotEmpty() && graphics.fontMetrics.stringWidth(next) > maxWidth) {
+                lines += current
+                current = word
+                if (lines.size >= maxLines) break
+            } else current = next
+        }
+        if (lines.size < maxLines && current.isNotEmpty()) lines += current
+        if (lines.size == maxLines && words.joinToString(" ").length > lines.joinToString(" ").length) {
+            val last = lines.last()
+            lines[lines.lastIndex] = last.takeWhileWithWidth(graphics, maxWidth - graphics.fontMetrics.stringWidth("…")) + "…"
+        }
+        lines.forEachIndexed { index, line -> graphics.drawString(line, x, y + index * lineHeight) }
+    }
+
+    private fun String.takeWhileWithWidth(graphics: java.awt.Graphics2D, maxWidth: Int): String {
+        var end = length
+        while (end > 0 && graphics.fontMetrics.stringWidth(take(end)) > maxWidth) end--
+        return take(end)
+    }
+}
+
+/** Small, reviewed, locally bundled Commons backgrounds used only after artist-photo lookup misses. */
+internal object GenericFallbackBackgrounds {
+    private data class AssetDefinition(
+        val filename: String,
+        val pageUrl: String,
+        val creator: String,
+        val attribution: String,
+        val license: String,
+        val licenseUrl: String,
+    )
+
+    private val definitions = listOf(
+        AssetDefinition(
+            filename = "commons-concert-crowd.jpg",
+            pageUrl = "https://commons.wikimedia.org/wiki/File:Crowd_at_Tokio_Hotel_concert_at_Christopher_Street_Day_Berlin_2023-07-22_17.jpg",
+            creator = "Leonhard Lenz",
+            attribution = "Leonhard Lenz (user GPSLeo), Wikimedia Commons; cropped, tinted and composited by LatentJam",
+            license = "CC0 1.0",
+            licenseUrl = "https://creativecommons.org/publicdomain/zero/1.0/",
+        ),
+        AssetDefinition(
+            filename = "commons-concert-stage.jpg",
+            pageUrl = "https://commons.wikimedia.org/wiki/File:Le_Badaboum_Paris_concert_stage.jpg",
+            creator = "Shawndeney",
+            attribution = "Shawndeney, Wikimedia Commons; cropped, tinted and composited by LatentJam",
+            license = "CC0 1.0",
+            licenseUrl = "https://creativecommons.org/publicdomain/zero/1.0/",
+        ),
+        AssetDefinition(
+            filename = "commons-music-instruments.jpg",
+            pageUrl = "https://commons.wikimedia.org/wiki/File:Music-technology-guitar-microphone-studio-amplifier-846852-pxhere.jpg",
+            creator = "rafabendo",
+            attribution = "rafabendo, via PxHere and Wikimedia Commons; cropped, tinted and composited by LatentJam",
+            license = "CC0 1.0",
+            licenseUrl = "https://creativecommons.org/publicdomain/zero/1.0/",
+        ),
+        AssetDefinition(
+            filename = "commons-stage-crowd.jpg",
+            pageUrl = "https://commons.wikimedia.org/wiki/File:Spring_weekend_2024_-_Jumbotronand_speakers_setup.jpg",
+            creator = "Quick-ease2020",
+            attribution = "Quick-ease2020, Wikimedia Commons; cropped, tinted and composited by LatentJam",
+            license = "CC BY 4.0",
+            licenseUrl = "https://creativecommons.org/licenses/by/4.0/",
+        ),
+    )
+
+    private val assets by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { definitions.mapNotNull(::load) }
+
+    fun choose(entityType: String, entityId: String): FallbackArtworkBackground? {
+        val candidates = assets
+        if (candidates.isEmpty()) return null
+        val digest = MessageDigest.getInstance("SHA-256").digest("$entityType|$entityId".toByteArray(StandardCharsets.UTF_8))
+        val bucket = (digest[0].toInt() and 0xff) * 256 + (digest[1].toInt() and 0xff)
+        val index = bucket % candidates.size
+        return candidates[index]
+    }
+
+    private fun load(definition: AssetDefinition): FallbackArtworkBackground? {
+        val bytes = GenericFallbackBackgrounds::class.java.getResourceAsStream("/metadata/fallback/${definition.filename}")
+            ?.use { it.readBytes() } ?: return null
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val artwork = ArtworkDto(
+            id = "bundled:${definition.filename}",
+            url = "bundled:${definition.filename}",
+            type = "BACKGROUND",
+            provider = "WIKIMEDIA_COMMONS",
+            sourceUrl = definition.pageUrl,
+            creator = definition.creator,
+            attribution = definition.attribution,
+            license = definition.license,
+            licenseUrl = definition.licenseUrl,
+            mimeType = "image/jpeg",
+            storageAllowed = true,
+        )
+        return FallbackArtworkBackground(ArtworkAsset(bytes, "image/jpeg", sha, true), artwork)
+    }
 }

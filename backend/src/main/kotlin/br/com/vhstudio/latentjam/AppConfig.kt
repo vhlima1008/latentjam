@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 internal data class AppConfig(
+    val host: String,
     val port: Int,
     val jdbcUrl: String,
     val databaseUser: String,
@@ -29,6 +30,7 @@ internal data class AppConfig(
                 ?: error("JWT_SECRET must be configured")
             require(secret.size >= 32) { "JWT_SECRET must contain at least 32 UTF-8 bytes" }
             return AppConfig(
+                host = System.getenv("APP_HOST")?.takeIf(String::isNotBlank) ?: "0.0.0.0",
                 port = System.getenv("APP_PORT")?.toIntOrNull()?.coerceIn(1, 65535) ?: 8080,
                 jdbcUrl = System.getenv("DATABASE_URL") ?: "jdbc:postgresql://database:5432/latentjam",
                 databaseUser = System.getenv("DATABASE_USER") ?: "latentjam",
@@ -52,7 +54,12 @@ internal data class MetadataConfig(
     val musicBrainzUserAgent: String,
     val coverArtArchiveEnabled: Boolean,
     val wikidataEnabled: Boolean,
+    val wikipediaEnabled: Boolean,
+    val wikipediaLanguage: String,
     val wikimediaCommonsEnabled: Boolean,
+    val wikimediaMaxResults: Int,
+    val wikimediaMinImageWidth: Int,
+    val wikimediaMaxDownloadBytes: Int,
     val audioDbEnabled: Boolean,
     val audioDbApiKey: String?,
     val lastFmEnabled: Boolean,
@@ -91,7 +98,12 @@ internal data class MetadataConfig(
                     ?: "LatentJamWeb/0.1.0 (https://github.com/Nikita-sud/latentjam)",
                 coverArtArchiveEnabled = bool("METADATA_COVER_ART_ARCHIVE_ENABLED", true),
                 wikidataEnabled = bool("METADATA_WIKIDATA_ENABLED", true),
-                wikimediaCommonsEnabled = bool("METADATA_WIKIMEDIA_COMMONS_ENABLED", true),
+                wikipediaEnabled = bool("METADATA_WIKIPEDIA_ENABLED", true),
+                wikipediaLanguage = wikipediaLanguage(text("METADATA_WIKIPEDIA_LANGUAGE") ?: text("METADATA_LANGUAGE") ?: "en"),
+                wikimediaCommonsEnabled = bool("METADATA_WIKIMEDIA_ENABLED", bool("METADATA_WIKIMEDIA_COMMONS_ENABLED", true)),
+                wikimediaMaxResults = System.getenv("METADATA_WIKIMEDIA_MAX_RESULTS")?.toIntOrNull()?.coerceIn(1, 50) ?: 20,
+                wikimediaMinImageWidth = System.getenv("METADATA_WIKIMEDIA_MIN_IMAGE_WIDTH")?.toIntOrNull()?.coerceIn(128, 4096) ?: 500,
+                wikimediaMaxDownloadBytes = (System.getenv("METADATA_WIKIMEDIA_MAX_DOWNLOAD_SIZE_MB")?.toIntOrNull()?.coerceIn(1, 15) ?: 15) * 1024 * 1024,
                 audioDbEnabled = bool("METADATA_AUDIODB_ENABLED", false),
                 audioDbApiKey = text("METADATA_AUDIODB_API_KEY"),
                 lastFmEnabled = bool("METADATA_LASTFM_ENABLED", false),
@@ -107,6 +119,12 @@ internal data class MetadataConfig(
                 autoEnrich = bool("METADATA_AUTO_ENRICH", true),
                 requestTimeoutSeconds = timeout,
             )
+        }
+
+        private fun wikipediaLanguage(value: String): String {
+            val language = value.trim().lowercase().substringBefore('-')
+            require(language.matches(Regex("[a-z][a-z0-9]{1,11}"))) { "METADATA_WIKIPEDIA_LANGUAGE must be a Wikipedia language code, such as en or pt" }
+            return language
         }
     }
 }
