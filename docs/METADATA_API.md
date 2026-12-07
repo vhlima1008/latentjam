@@ -44,7 +44,7 @@ Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo. S
 | Método e rota | Corpo / resposta |
 |---|---|
 | `GET /api/admin/index` | estado do job de análise mais recente; em instalação sem jobs retorna `200` e `status: "IDLE"`, com métricas zero e sem ID persistido |
-| `POST /api/admin/index` | inicia a primeira indexação ou uma nova sincronização; cria uma linha real em `analysis_jobs` e responde `202` com o job |
+| `POST /api/admin/index` | inicia a primeira indexação ou uma nova sincronização; aceita `?refreshMetadata=true` para enfileirar o reprocessamento de metadados de todas as faixas disponíveis após o scanner; responde `202` com `{ "job": IndexJob, "warning": string|null }` |
 | `POST /api/admin/index/pause` | solicita pausa do job ativo; sem job ativo retorna `404` |
 | `GET /api/admin/metadata/status` | `MetadataStatus` |
 | `GET /api/admin/metadata/providers` | `MetadataProviderStatus[]` |
@@ -58,7 +58,7 @@ Em `TrackSummary.coverUrl`, o servidor prioriza a capa incorporada ao arquivo. S
 | `POST /api/admin/metadata/pause` | pausa novas aquisições pelo worker |
 | `POST /api/admin/metadata/resume` | retoma o worker |
 
-`metadata/scan` apenas coloca faixas já catalogadas na fila de enriquecimento. Para descobrir novas faixas sincronizadas pelo Syncthing, o Owner inicia o scanner existente em `POST /api/admin/index`; essa operação também pode iniciar a análise acústica conforme seu estado. `metadata/refresh` é uma fila durável independente da fila ONNX.
+`metadata/scan` apenas coloca faixas já catalogadas na fila de enriquecimento. Para descobrir novas faixas sincronizadas pelo Syncthing, o Owner usa `POST /api/admin/index?refreshMetadata=true`: depois do scanner sincronizar o catálogo, a aplicação enfileira o reprocessamento de metadados quando `METADATA_ENABLED=true` e segue com a análise acústica ONNX independentemente dessa configuração. Se metadados estiverem desabilitados, a resposta continua `202` e inclui `warning: "Metadados não serão carregados, configure-os caso precise."`; o frontend apresenta o aviso e a análise prossegue. A atualização externa continua assíncrona e não bloqueia o streaming. O parâmetro é opcional; sem ele, a rota mantém o comportamento anterior de `METADATA_AUTO_ENRICH`. A fila é durável e respeita tarefas ativas por faixa.
 
 O estado `IDLE` de `GET /api/admin/index` é uma resposta de inicialização derivada da ausência de linhas em `analysis_jobs`; não é persistido. Os estados de jobs reais continuam trazendo `id` e timestamps próprios. A interface mantém os módulos de indexação e membros independentes, para que falhas ao consultar um módulo não escondam o outro.
 

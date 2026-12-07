@@ -15,6 +15,7 @@ Documentação de arquitetura, contratos e provedores: [METADATA_ARCHITECTURE.md
 - Módulo Ktor: `backend/src/main/kotlin/br/com/vhstudio/latentjam/metadata/`.
 - Migrações aditivas V2–V5 para entidades locais/canônicas, IDs externos, faixas de lançamento, créditos, proveniência, artwork, correspondências, jobs, cache e métricas. V4 adiciona seleção manual de artwork; V5 permite arquivos distintos do mesmo álbum com números de faixa repetidos.
 - A indexação de arquivos continua no `/api/admin/index`; sua integração sincroniza metadados locais. `POST /api/admin/metadata/scan` e `refresh` enfileiram enriquecimento sem executar análise ONNX.
+- O botão da Administração agora usa `POST /api/admin/index?refreshMetadata=true`: após a sincronização, enfileira `REFRESH_TRACK` para as faixas disponíveis (inclusive as já identificadas) e segue com ONNX. O reprocessamento é assíncrono; tarefas já ativas por faixa não são duplicadas. Com `METADATA_ENABLED=false`, o endpoint continua a análise e retorna `202` com um aviso de que os metadados foram omitidos.
 - Jobs `RUNNING` são recuperados para processamento depois de reinicialização; as mudanças de estado e tentativas ficam no PostgreSQL. A pausa impede novas aquisições pelo worker.
 - Um Recording MBID não é único entre arquivos. Possíveis duplicatas por MBID confirmado são sinalizadas para revisão, sem apagar, ocultar ou juntar arquivos.
 - Match com evidência conflitante ou ambígua recebe `NEEDS_REVIEW`. A confirmação manual do candidato é restrita a Owner.

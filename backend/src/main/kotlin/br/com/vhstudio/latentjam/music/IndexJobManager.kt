@@ -76,7 +76,7 @@ internal class IndexJobManager(
 
     fun latestOrIdle(): IndexJobDto = dataSource.connection.use(::latestAnalysisJobOrIdle)
 
-    fun start(requestedBy: UUID): IndexJobDto {
+    fun start(requestedBy: UUID, refreshMetadata: Boolean = false): IndexJobDto {
         if (!running.compareAndSet(false, true)) throw IllegalStateException("An analysis job is already running")
         val id = UUID.randomUUID()
         try {
@@ -93,7 +93,7 @@ internal class IndexJobManager(
         }
         scope.launch {
             try {
-                run(id)
+                run(id, refreshMetadata)
             } catch (failure: Throwable) {
                 update(id, "FAILED", error = "Analysis stopped after an internal failure")
                 System.err.println("LatentJam analysis job failed: ${failure::class.simpleName}")
@@ -113,13 +113,18 @@ internal class IndexJobManager(
         return latest()
     }
 
-    private suspend fun run(id: UUID) {
+    private suspend fun run(id: UUID, refreshMetadata: Boolean) {
         update(id, "SCANNING")
         if (pauseRequested(id)) return pause(id)
         val scan = scanner.scan()
         val library = catalog.allAvailable()
         metadataRepository.syncLocalCatalog(library)
-        if (config.metadata.autoEnrich && config.metadata.enabled) metadataRepository.enqueue("ENRICH_TRACK")
+        if (config.metadata.enabled) {
+            when {
+                refreshMetadata -> metadataRepository.enqueue("REFRESH_TRACK")
+                config.metadata.autoEnrich -> metadataRepository.enqueue("ENRICH_TRACK")
+            }
+        }
         engine.initialize().getOrThrow()
         val descriptors = library.map { it.descriptor(config.musicRoot) }
         engine.synchronizeLibrary(descriptors, pruneMissing = true)

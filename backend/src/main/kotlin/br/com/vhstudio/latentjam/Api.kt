@@ -62,7 +62,7 @@ import java.util.concurrent.TimeUnit
 @Serializable private data class RecommendationDto(val track: TrackDto, val score: Float)
 @Serializable private data class MemberCreatedResponse(val user: UserDto, val temporaryPassword: String)
 @Serializable private data class TemporaryPasswordResponse(val temporaryPassword: String)
-@Serializable private data class IndexResponse(val job: IndexJobDto)
+@Serializable private data class IndexResponse(val job: IndexJobDto, val warning: String? = null)
 
 private val smartQueueMutex = Mutex()
 private val transcodeSlots = Semaphore(1)
@@ -342,7 +342,18 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             }
             post("/index") {
                 val owner = call.ownerMutation(services)
-                call.respond(HttpStatusCode.Accepted, IndexResponse(services.indexJobs.start(owner.userId)))
+                val refreshMetadata = when (call.request.queryParameters["refreshMetadata"]) {
+                    null, "false" -> false
+                    "true" -> true
+                    else -> throw AuthException(400, "refreshMetadata must be true or false")
+                }
+                val warning = if (refreshMetadata && !services.config.metadata.enabled) {
+                    "Metadados não serão carregados, configure-os caso precise."
+                } else null
+                call.respond(
+                    HttpStatusCode.Accepted,
+                    IndexResponse(services.indexJobs.start(owner.userId, refreshMetadata), warning),
+                )
             }
             post("/index/pause") {
                 call.ownerMutation(services)

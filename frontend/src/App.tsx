@@ -1004,7 +1004,12 @@ function AdminPanel() {
   };
   const startIndex = async () => {
     setBusy(true);
-    try { const result = await api.post<{ job: AnalysisJob }>("/api/admin/index"); setJob(result.job); setIndexError(null); toast.success("A análise da biblioteca começou."); }
+    try {
+      const result = await api.post<{ job: AnalysisJob; warning?: string | null }>("/api/admin/index?refreshMetadata=true");
+      setJob(result.job); setIndexError(null);
+      if (result.warning) toast.warning("Sincronização e análise acústica iniciadas", { description: result.warning });
+      else toast.success("Sincronização, análise e atualização dos metadados iniciadas.");
+    }
     catch (reason) { toast.error(errorForUser(reason, "Não foi possível iniciar a análise.")); }
     finally { setBusy(false); }
   };
@@ -1060,7 +1065,7 @@ function AdminPanel() {
         {interrupted && <p className="admin-helper">Os embeddings já gravados são preservados. Ao retomar, a análise sincroniza o catálogo e ignora as faixas sem alterações.</p>}
         {job?.status === "FAILED" && !interrupted && job.error && <p className="admin-helper admin-helper-error">{job.error}</p>}
         <div className="form-actions">
-          <Button variant="primary" disabled={busy || !!active || !!indexError} onClick={() => void startIndex()}>{interrupted || job?.status === "PAUSED" ? "Retomar análise" : job?.status === "COMPLETED" ? "Sincronizar e analisar" : "Sincronizar e analisar biblioteca"}</Button>
+          <Button variant="primary" disabled={busy || !!active || !!indexError} onClick={() => void startIndex()}>{interrupted || job?.status === "PAUSED" ? "Sincronizar, analisar e atualizar metadados" : job?.status === "COMPLETED" ? "Sincronizar e analisar novamente" : "Sincronizar, analisar e atualizar metadados"}</Button>
           {!!active && <Button variant="secondary" onClick={() => void pauseIndex()}>Pausar após o bloco</Button>}
         </div>
       </SettingsGroup>

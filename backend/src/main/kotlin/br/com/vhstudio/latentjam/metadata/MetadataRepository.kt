@@ -557,10 +557,10 @@ internal class MetadataRepository(
         val sql = """INSERT INTO metadata_jobs(id, job_type, track_id)
             SELECT gen_random_uuid(), ?, t.id FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id=t.id
             WHERE t.available AND (? <> 'ENRICH_TRACK' OR d.match_status IN ('UNMATCHED','FAILED') OR d.match_status IS NULL)
-            AND NOT EXISTS (SELECT 1 FROM metadata_jobs j WHERE j.job_type=? AND j.track_id=t.id AND j.status IN ('QUEUED','RUNNING'))
+            AND NOT EXISTS (SELECT 1 FROM metadata_jobs j WHERE j.track_id=t.id AND j.status IN ('QUEUED','RUNNING'))
             ORDER BY t.relative_path LIMIT coalesce(?::integer, 2147483647) ON CONFLICT DO NOTHING"""
         connection.prepareStatement(sql).use {
-            it.setString(1, jobType); it.setString(2, jobType); it.setString(3, jobType); it.setObject(4, limit?.coerceIn(1, 5000)); it.executeUpdate()
+            it.setString(1, jobType); it.setString(2, jobType); it.setObject(3, limit?.coerceIn(1, 5000)); it.executeUpdate()
         }
     }
 
@@ -570,6 +570,7 @@ internal class MetadataRepository(
         return dataSource.connection.use { connection ->
             connection.prepareStatement("""INSERT INTO metadata_jobs(id,job_type,track_id)
                 SELECT gen_random_uuid(), ?, t.id FROM tracks t WHERE t.available AND t.id=ANY(?::text[])
+                AND NOT EXISTS (SELECT 1 FROM metadata_jobs j WHERE j.track_id=t.id AND j.status IN ('QUEUED','RUNNING'))
                 ON CONFLICT DO NOTHING""").use {
                 it.setString(1, jobType); it.setArray(2, connection.createArrayOf("text", ids.toTypedArray())); it.executeUpdate()
             }
