@@ -39,6 +39,9 @@ internal class Database(config: AppConfig) : AutoCloseable {
                     "V4__manual_artwork_selection.sql",
                     "V5__allow_duplicate_local_album_positions.sql",
                     "V6__artist_avatar_artwork.sql",
+                    "V7__personalized_recommendations.sql",
+                    "V8__track_catalogued_timestamp.sql",
+                    "V9__catalogued_recent_only.sql",
                 ).forEach { file ->
                     val version = file.substringBefore("__")
                     val installed = connection.prepareStatement("SELECT 1 FROM schema_migrations WHERE version = ?").use {

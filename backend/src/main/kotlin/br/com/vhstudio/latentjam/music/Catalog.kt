@@ -128,6 +128,13 @@ internal class CatalogRepository(private val dataSource: DataSource) {
         }
     }
 
+    fun recentlyAdded(limit: Int = 12): List<TrackRecord> = dataSource.connection.use { connection ->
+        connection.prepareStatement("SELECT * FROM tracks WHERE available AND catalogued_at IS NOT NULL ORDER BY catalogued_at DESC, lower(title), id LIMIT ?").use { statement ->
+            statement.setInt(1, limit.coerceIn(1, 100))
+            statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.track()) } }
+        }
+    }
+
     fun findTrack(id: String, availableOnly: Boolean = true): TrackRecord? = dataSource.connection.use { connection ->
         connection.prepareStatement("SELECT * FROM tracks WHERE id = ? AND (? = FALSE OR available = TRUE)").use { statement ->
             statement.setString(1, id)
@@ -206,8 +213,8 @@ internal class CatalogRepository(private val dataSource: DataSource) {
                 connection.prepareStatement(
                     """INSERT INTO tracks(id, relative_path, title, artist, album, album_artist, genre, year, track_number,
                        disc_number, duration_ms, mime_type, extension, file_size, modified_ms, source_revision, cover_available,
-                       local_metadata, local_metadata_scanned, available, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, TRUE, now())
+                       local_metadata, local_metadata_scanned, available, updated_at, catalogued_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, TRUE, now(), now())
                        ON CONFLICT(id) DO UPDATE SET relative_path = EXCLUDED.relative_path, title = EXCLUDED.title,
                        artist = EXCLUDED.artist, album = EXCLUDED.album, album_artist = EXCLUDED.album_artist,
                        genre = EXCLUDED.genre, year = EXCLUDED.year, track_number = EXCLUDED.track_number,

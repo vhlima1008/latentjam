@@ -42,6 +42,13 @@ acoustic recommendations, SMART Queue, a persistent player, queue editing and We
 An Owner can create family accounts, reset member passwords, start or pause library analysis and
 follow indexing progress. There is no public signup or Owner creation endpoint.
 
+The “Para você” Home also composes an individual recommendation feed from the original acoustic
+worlds, the listener's own history, favorites, playlists and feedback. It can persist recommendation
+mixes, weekly discoveries and listening collections per account; the underlying music and embeddings
+remain shared. Personal learning can be disabled in user preferences. See
+[`docs/PERSONALIZATION.md`](docs/PERSONALIZATION.md) and
+[`docs/RECOMMENDATIONS_API.md`](docs/RECOMMENDATIONS_API.md) for signals, privacy and API contracts.
+
 The metadata module reads Picard-style MusicBrainz tags and FFprobe properties, resolves identities
 through MusicBrainz and optionally enriches artists through Wikidata and licensed Commons images.
 Cover Art Archive images remain remote because the archive states they are copyrighted by their

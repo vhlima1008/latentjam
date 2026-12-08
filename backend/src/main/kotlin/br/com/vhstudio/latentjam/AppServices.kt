@@ -11,6 +11,8 @@ import br.com.vhstudio.latentjam.music.PostgresIndexStore
 import br.com.vhstudio.latentjam.music.UserMusicRepository
 import br.com.vhstudio.latentjam.metadata.MetadataService
 import br.com.vhstudio.latentjam.security.AuthService
+import br.com.vhstudio.latentjam.recommendations.RecommendationRepository
+import br.com.vhstudio.latentjam.recommendations.RecommendationService
 import io.github.nikitasud.latentjam.smart.AUDIO_MODEL_VERSION
 import io.github.nikitasud.latentjam.smart.IndexStore
 import io.github.nikitasud.latentjam.smart.SimilarityEngine
@@ -45,6 +47,7 @@ internal class AppServices(val config: AppConfig) : AutoCloseable {
     val engine: SimilarityEngine
     val indexJobs: IndexJobManager
     val metadata: MetadataService
+    val recommendations: RecommendationService
     private val initialized = AtomicBoolean(false)
 
     init {
@@ -87,6 +90,9 @@ internal class AppServices(val config: AppConfig) : AutoCloseable {
         metadata = MetadataService(config.metadata, dataSource, catalog, scanner, scope)
         metadata.repository.syncLocalCatalog(catalog.allAvailable())
         indexJobs = IndexJobManager(config, dataSource, catalog, scanner, engine, scope, metadata.repository)
+        recommendations = RecommendationService(
+            RecommendationRepository(dataSource), catalog, userMusic, metadata, engine, config.musicRoot, scope, ::ensureEngine,
+        )
         metadata.start()
         scope.launch {
             runCatching { engine.initialize().getOrThrow() }

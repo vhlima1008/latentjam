@@ -5,6 +5,7 @@
 package br.com.vhstudio.latentjam.metadata
 
 import br.com.vhstudio.latentjam.MetadataConfig
+import br.com.vhstudio.latentjam.PostgresTestSchema
 import br.com.vhstudio.latentjam.music.CatalogRepository
 import br.com.vhstudio.latentjam.music.TrackRecord
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -30,6 +31,7 @@ class MetadataRepositoryPostgresTest {
     fun `Commons artwork is validated stored locally and retains source attribution`() {
         val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
         assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+        PostgresTestSchema.migrateIfConfigured()
 
         val dataSource = PGSimpleDataSource().apply {
             setURL(jdbcUrl)
@@ -145,6 +147,7 @@ class MetadataRepositoryPostgresTest {
     fun `track artwork falls back to its linked album before artist photo`() {
         val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
         assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+        PostgresTestSchema.migrateIfConfigured()
 
         val dataSource = PGSimpleDataSource().apply {
             setURL(jdbcUrl)
@@ -256,6 +259,7 @@ class MetadataRepositoryPostgresTest {
     fun `artist track list returns a local track once when credit has both artist roles`() {
         val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
         assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+        PostgresTestSchema.migrateIfConfigured()
 
         val dataSource = PGSimpleDataSource().apply {
             setURL(jdbcUrl)
@@ -337,6 +341,7 @@ class MetadataRepositoryPostgresTest {
     fun `local catalog preserves two files with the same album track number`() {
         val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
         assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+        PostgresTestSchema.migrateIfConfigured()
 
         val dataSource = PGSimpleDataSource().apply {
             setURL(jdbcUrl)

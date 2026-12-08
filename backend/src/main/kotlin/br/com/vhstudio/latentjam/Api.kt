@@ -11,6 +11,8 @@ import br.com.vhstudio.latentjam.music.PlaylistUpdateRequest
 import br.com.vhstudio.latentjam.music.PreferencesRequest
 import br.com.vhstudio.latentjam.music.TrackRecord
 import br.com.vhstudio.latentjam.music.TrackDto
+import br.com.vhstudio.latentjam.recommendations.RecommendationFeedbackRequest
+import br.com.vhstudio.latentjam.recommendations.RecommendationFeedbackDto
 import br.com.vhstudio.latentjam.metadata.MetadataScanRequest
 import br.com.vhstudio.latentjam.metadata.MetadataRefreshRequest
 import br.com.vhstudio.latentjam.metadata.MetadataManualMatchRequest
@@ -269,6 +271,81 @@ internal fun Route.latentJamRoutes(services: AppServices) {
             call.respond(services.userMusic.preferences(user.userId))
         }
 
+        get("/home") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            call.respond(services.recommendations.home(user.userId))
+        }
+
+        get("/recommendations/tracks") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            val seed = call.request.queryParameters["trackId"]?.also {
+                if (!it.matches(Regex("[a-f0-9]{64}"))) throw AuthException(400, "Invalid trackId")
+                if (services.catalog.findTrack(it) == null) throw AuthException(404, "Track not found")
+            }
+            val limit = call.request.queryParameters["limit"]?.toIntOrNull()?.takeIf { it in 1..100 } ?: 30
+            call.respond(services.recommendations.recommendedTracks(user.userId, seed, limit))
+        }
+        get("/recommendations/artists") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            call.respond(services.recommendations.sectionItems(user.userId, "RECOMMENDED_ARTISTS"))
+        }
+        get("/recommendations/albums") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            call.respond(services.recommendations.sectionItems(user.userId, "RECOMMENDED_ALBUMS"))
+        }
+        get("/recommendations/mixes") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            call.respond(services.recommendations.sectionItems(user.userId, "SMART_MIXES"))
+        }
+        get("/recommendations/mixes/{id}") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            val id = call.uuidParameter("id")
+            call.respond(services.recommendations.mix(user.userId, id) ?: throw AuthException(404, "Recommendation mix not found"))
+        }
+        get("/recommendations/weekly") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            call.respond(services.recommendations.sectionItems(user.userId, "WEEKLY_DISCOVERY"))
+        }
+        get("/recommendations/rediscover") {
+            call.privateNoStore()
+            val user = call.authenticated(services)
+            call.respond(services.recommendations.sectionItems(user.userId, "REDISCOVER"))
+        }
+        post("/recommendations/refresh") {
+            val user = call.memberMutation(services)
+            call.respond(HttpStatusCode.Accepted, services.recommendations.refresh(user.userId))
+        }
+        post("/recommendations/feedback") {
+            val user = call.memberMutation(services)
+            val request = call.receive<RecommendationFeedbackRequest>()
+            if (!request.trackId.matches(Regex("[a-f0-9]{64}"))) throw AuthException(400, "Invalid trackId")
+            if (services.catalog.findTrack(request.trackId) == null) throw AuthException(404, "Track not found")
+            if (request.feedback !in setOf("LIKE", "NOT_INTERESTED")) throw AuthException(400, "Invalid feedback")
+            services.recommendations.saveFeedback(user.userId, request.trackId, request.feedback)
+            call.respond(HttpStatusCode.Accepted, RecommendationFeedbackDto(request.trackId, request.feedback))
+        }
+        delete("/recommendations/feedback/{trackId}") {
+            val user = call.memberMutation(services)
+            val trackId = call.parameters["trackId"]?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                ?: throw AuthException(400, "Invalid trackId")
+            services.recommendations.saveFeedback(user.userId, trackId, null)
+            call.respond(HttpStatusCode.NoContent)
+        }
+        post("/recommendations/mixes/{id}/save") {
+            val user = call.memberMutation(services)
+            val mix = services.recommendations.saveMix(user.userId, call.uuidParameter("id"))
+                ?: throw AuthException(404, "Recommendation mix not found")
+            val playlistId = services.userMusic.createUniquePlaylist(user.userId, mix.first, mix.second, services.catalog)
+            call.respond(HttpStatusCode.Created, services.playlistsWithArtwork(user.userId).first { it.id == playlistId.toString() })
+        }
+
         get("/tracks/{id}/similar") {
             val user = call.authenticated(services)
             services.ensureEngine()
@@ -452,6 +529,10 @@ private fun AppServices.playlistsWithArtwork(userId: java.util.UUID) =
 
 private fun ApplicationCall.pageSize(): Int = request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 50
 private fun ApplicationCall.pageOffset(): Int = request.queryParameters["offset"]?.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0
+
+private fun ApplicationCall.privateNoStore() {
+    response.headers.append(HttpHeaders.CacheControl, "private, no-store")
+}
 
 private suspend fun ApplicationCall.authenticated(services: AppServices, allowTemporary: Boolean = false): UserSession {
     val user = services.auth.authenticate(request.cookies["lj_access"]) ?: throw AuthException(401, "Authentication required")

@@ -4,6 +4,7 @@
  */
 package br.com.vhstudio.latentjam.music
 
+import br.com.vhstudio.latentjam.PostgresTestSchema
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.postgresql.ds.PGSimpleDataSource
@@ -32,6 +33,7 @@ class IndexJobInitialStateTest {
     fun `empty analysis table reports idle without inserting a job`() {
         val jdbcUrl = System.getenv("LATENTJAM_TEST_DATABASE_URL")
         assumeTrue(!jdbcUrl.isNullOrBlank(), "Set LATENTJAM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+        PostgresTestSchema.migrateIfConfigured()
 
         val dataSource = PGSimpleDataSource().apply {
             setURL(jdbcUrl)

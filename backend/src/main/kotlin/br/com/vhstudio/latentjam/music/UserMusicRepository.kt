@@ -14,11 +14,13 @@ import io.github.nikitasud.latentjam.smart.personal.PersonalSurface
 import io.github.nikitasud.latentjam.smart.personal.PersonalTrack
 import kotlinx.serialization.Serializable
 import java.sql.Connection
+import java.sql.SQLException
 import java.util.UUID
 import javax.sql.DataSource
 
 @Serializable
 internal data class HistoryRequest(
+    val eventId: String? = null,
     val trackId: String,
     val startedAtMs: Long,
     val playedMs: Long,
@@ -31,6 +33,15 @@ internal data class HistoryRequest(
     val albumParent: Boolean = false,
     val shuffleOff: Boolean = false,
 )
+
+private data class PlayProgress(val playedMs: Long, val durationMs: Long?, val completed: Boolean, val skipped: Boolean) {
+    val terminal: Boolean get() = completed || skipped
+
+    fun fraction(fallbackDurationMs: Long?): Float {
+        val duration = durationMs ?: fallbackDurationMs ?: return 0f
+        return if (duration > 0) (playedMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    }
+}
 
 @Serializable
 internal data class HistoryDto(
@@ -82,6 +93,7 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
                 it.setString(2, trackId)
                 it.executeUpdate()
             }
+            markProfileDirty(connection, userId)
         }
     }
 
@@ -89,31 +101,85 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
         require(event.startedAtMs in 0..4_102_444_800_000L)
         require(event.playedMs in 0..86_400_000L)
         require(event.durationMs == null || event.durationMs in 1..86_400_000L)
+        val eventId = event.eventId?.let { runCatching { UUID.fromString(it) }.getOrElse { throw IllegalArgumentException("Invalid eventId") } }
         require(event.startKind in setOf("PICK", "QUEUED", "AUTO", "SKIP_NEXT", "SKIP_PREVIOUS", "REPEAT", "IMPORTED", "UNKNOWN"))
         require(event.surface == null || event.surface in setOf("SEARCH", "QUEUE", "COLLECTION", "FOR_YOU", "EXTERNAL"))
         dataSource.connection.use { connection ->
-            if (!connection.prepareStatement("SELECT save_history FROM user_preferences WHERE user_id = ?").use {
+            val preferences = connection.prepareStatement("SELECT save_history,learn_from_habits FROM user_preferences WHERE user_id = ?").use {
                     it.setObject(1, userId)
-                    it.executeQuery().use { rows -> rows.next() && rows.getBoolean(1) }
-                }) return
-            connection.prepareStatement(
-                """INSERT INTO play_history(user_id, track_id, started_at_ms, played_ms, duration_ms, completed, skipped,
-                   smart_sourced, start_kind, surface, album_parent, shuffle_off) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            ).use {
-                it.setObject(1, userId)
-                it.setString(2, event.trackId)
-                it.setLong(3, event.startedAtMs)
-                it.setLong(4, event.playedMs)
-                it.setObject(5, event.durationMs)
-                it.setBoolean(6, event.completed)
-                it.setBoolean(7, event.skipped)
-                it.setBoolean(8, event.smartSourced)
-                it.setString(9, event.startKind)
-                it.setString(10, event.surface)
-                it.setBoolean(11, event.albumParent)
-                it.setBoolean(12, event.shuffleOff)
-                it.executeUpdate()
-            }
+                    it.executeQuery().use { rows ->
+                        if (!rows.next()) null else rows.getBoolean(1) to rows.getBoolean(2)
+                    }
+                } ?: return
+            if (!preferences.first) return
+            val learningEnabled = preferences.second
+            connection.autoCommit = false
+            try {
+                val previousProgress = eventId?.let { id ->
+                    connection.prepareStatement(
+                        "SELECT played_ms,duration_ms,completed,skipped FROM play_history WHERE user_id=? AND event_id=? FOR UPDATE",
+                    ).use {
+                        it.setObject(1, userId); it.setObject(2, id)
+                        it.executeQuery().use { rows ->
+                            if (!rows.next()) null else PlayProgress(
+                                playedMs = rows.getLong(1), durationMs = rows.getObject(2)?.let { rows.getLong(2) },
+                                completed = rows.getBoolean(3), skipped = rows.getBoolean(4),
+                            )
+                        }
+                    }
+                }
+                val sql = if (eventId == null) {
+                    """INSERT INTO play_history(user_id, track_id, started_at_ms, played_ms, duration_ms, completed, skipped,
+                       smart_sourced, start_kind, surface, album_parent, shuffle_off) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+                } else {
+                    """INSERT INTO play_history(user_id, track_id, started_at_ms, played_ms, duration_ms, completed, skipped,
+                       smart_sourced, start_kind, surface, album_parent, shuffle_off, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(user_id,event_id) WHERE event_id IS NOT NULL DO UPDATE SET
+                       played_ms=GREATEST(play_history.played_ms,EXCLUDED.played_ms),
+                       duration_ms=coalesce(EXCLUDED.duration_ms,play_history.duration_ms),
+                       completed=play_history.completed OR EXCLUDED.completed, skipped=play_history.skipped OR EXCLUDED.skipped
+                       WHERE NOT play_history.completed AND NOT play_history.skipped AND (
+                           play_history.played_ms IS DISTINCT FROM GREATEST(play_history.played_ms,EXCLUDED.played_ms)
+                           OR play_history.duration_ms IS DISTINCT FROM coalesce(EXCLUDED.duration_ms,play_history.duration_ms)
+                           OR EXCLUDED.completed OR EXCLUDED.skipped
+                       )
+                       RETURNING completed, skipped, played_ms, duration_ms"""
+                }
+                var invalidateProfile = eventId == null && learningEnabled
+                connection.prepareStatement(sql).use {
+                    it.setObject(1, userId); it.setString(2, event.trackId); it.setLong(3, event.startedAtMs); it.setLong(4, event.playedMs)
+                    it.setObject(5, event.durationMs); it.setBoolean(6, event.completed); it.setBoolean(7, event.skipped)
+                    it.setBoolean(8, event.smartSourced); it.setString(9, event.startKind); it.setString(10, event.surface)
+                    it.setBoolean(11, event.albumParent); it.setBoolean(12, event.shuffleOff)
+                    if (eventId != null) it.setObject(13, eventId)
+                    if (eventId == null) {
+                        it.executeUpdate()
+                    } else {
+                        it.executeQuery().use { rows ->
+                            if (rows.next()) {
+                                val updatedProgress = PlayProgress(
+                                    playedMs = rows.getLong("played_ms"),
+                                    durationMs = rows.getObject("duration_ms")?.let { rows.getLong("duration_ms") },
+                                    completed = rows.getBoolean("completed"),
+                                    skipped = rows.getBoolean("skipped"),
+                                )
+                                val previousFraction = previousProgress?.fraction(event.durationMs) ?: 0f
+                                val crossedListeningThreshold = previousFraction < PROFILE_LISTEN_THRESHOLD &&
+                                    updatedProgress.fraction(event.durationMs) >= PROFILE_LISTEN_THRESHOLD
+                                val becameTerminal = updatedProgress.terminal && previousProgress?.terminal != true
+                                // Persist every heartbeat, but rebuild acoustic profiles only after a
+                                // meaningful listen fraction or a terminal completion/skip event.
+                                invalidateProfile = learningEnabled && (crossedListeningThreshold || becameTerminal)
+                            }
+                        }
+                    }
+                }
+                if (invalidateProfile) markProfileDirty(connection, userId)
+                connection.commit()
+            } catch (failure: Throwable) {
+                runCatching { connection.rollback() }
+                throw failure
+            } finally { connection.autoCommit = true }
         }
     }
 
@@ -133,7 +199,8 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
         dataSource.connection.use { connection ->
             val historyRows = connection.prepareStatement(
                 """SELECT track_id, started_at_ms, played_ms, duration_ms, completed, skipped, smart_sourced,
-                   start_kind, surface, album_parent, shuffle_off FROM play_history WHERE user_id = ? ORDER BY started_at_ms ASC LIMIT 10000""",
+                   start_kind, surface, album_parent, shuffle_off FROM (SELECT track_id, started_at_ms, played_ms, duration_ms, completed, skipped, smart_sourced,
+                   start_kind, surface, album_parent, shuffle_off FROM play_history WHERE user_id = ? ORDER BY started_at_ms DESC LIMIT 10000) recent ORDER BY started_at_ms ASC""",
             ).use {
                 it.setObject(1, userId)
                 it.executeQuery().use { rows -> buildList {
@@ -148,14 +215,15 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
                 it.setObject(1, userId)
                 it.executeQuery().use { rows -> buildSet { while (rows.next()) add(TrackId(rows.getString(1))) } }
             }
-            val playlists = connection.prepareStatement(
+            val (playlists, playlistTrackIds) = connection.prepareStatement(
                 "SELECT pt.playlist_id, pt.track_id FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id WHERE p.user_id = ? ORDER BY p.created_at, pt.position",
             ).use {
                 it.setObject(1, userId)
                 it.executeQuery().use { rows ->
                     val groups = LinkedHashMap<UUID, MutableSet<TrackId>>()
                     while (rows.next()) groups.getOrPut(rows.getObject(1, UUID::class.java)) { LinkedHashSet() }.add(TrackId(rows.getString(2)))
-                    groups.values.filter { group -> group.size > 1 }
+                    groups.values.filter { group -> group.size > 1 } to
+                        groups.values.asSequence().flatten().mapTo(LinkedHashSet()) { trackId -> trackId.value }
                 }
             }
             val preferences = connection.prepareStatement("SELECT learn_from_habits FROM user_preferences WHERE user_id = ?").use {
@@ -163,26 +231,34 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
                 it.executeQuery().use { rows -> rows.next() && rows.getBoolean(1) }
             }
             val descriptors = library.map { it.descriptorForPersonal() }
+            val libraryById = library.associateBy { it.id }
             val listens = historyRows.map { row ->
                 PersonalListen(
                     trackId = TrackId(row.trackId), startedAtMs = row.started, listenedMs = row.played,
                     completed = row.completed, skipped = row.skipped, start = runCatching { PersonalStart.valueOf(row.startKind) }.getOrDefault(PersonalStart.UNKNOWN),
                     surface = row.surface?.let { runCatching { PersonalSurface.valueOf(it) }.getOrNull() },
-                    smartSourced = row.smart, albumParent = row.albumParent, shuffleOff = row.shuffleOff, playedMs = row.played,
+                    smartSourced = row.smart, forYou = row.surface == "FOR_YOU", albumParent = row.albumParent, shuffleOff = row.shuffleOff, playedMs = row.played,
                 )
             }
+            val effectiveHistory = if (preferences) historyRows else emptyList()
+            val effectiveHearts = if (preferences) hearts else emptySet()
+            val effectivePlaylists = if (preferences) playlists else emptyList()
+            val effectivePlaylistTrackIds = if (preferences) playlistTrackIds else emptySet()
             val model = if (preferences) PersonalModel.build(listens, descriptors, nowMs = System.currentTimeMillis()) else PersonalModel.EMPTY
             return SmartInputs(
-                historyRows.map { row ->
-                    val duration = row.duration ?: library.firstOrNull { it.id == row.trackId }?.durationMs
+                effectiveHistory.map { row ->
+                    val duration = row.duration ?: libraryById[row.trackId]?.durationMs
                     SmartHistoryEvent(
                         TrackId(row.trackId), row.started,
                         if (duration != null && duration > 0) (row.played.toFloat() / duration).coerceIn(0f, 1f) else 0f,
                         row.completed, row.skipped,
                     )
                 },
-                PersonalInputs(model, hearts, playlists),
-                playlists,
+                PersonalInputs(model, effectiveHearts, effectivePlaylists),
+                effectivePlaylists,
+                preferences,
+                effectiveHearts.mapTo(LinkedHashSet()) { it.value },
+                effectivePlaylistTrackIds,
             )
         }
     }
@@ -220,6 +296,7 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
                     it.executeUpdate()
                 }
                 replacePlaylistTracks(connection, id, request.trackIds, catalog)
+                markProfileDirty(connection, userId)
                 connection.commit()
             } catch (failure: Throwable) {
                 runCatching { connection.rollback() }
@@ -227,6 +304,19 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
             } finally { connection.autoCommit = true }
         }
         return id
+    }
+
+    fun createUniquePlaylist(userId: UUID, name: String, trackIds: List<String>, catalog: CatalogRepository): UUID {
+        val base = validatePlaylistName(name)
+        for (ordinal in 1..50) {
+            val suffix = if (ordinal == 1) "" else " ($ordinal)"
+            val candidate = base.take((120 - suffix.length).coerceAtLeast(1)) + suffix
+            try { return createPlaylist(userId, PlaylistRequest(candidate, trackIds), catalog) }
+            catch (failure: SQLException) {
+                if (failure.sqlState != "23505") throw failure
+            }
+        }
+        throw IllegalStateException("Could not create a unique playlist name")
     }
 
     fun updatePlaylist(userId: UUID, playlistId: UUID, request: PlaylistUpdateRequest, catalog: CatalogRepository) {
@@ -241,6 +331,7 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
                     if (it.executeUpdate() == 0) throw NoSuchElementException("Playlist not found")
                 }
                 replacePlaylistTracks(connection, playlistId, request.trackIds, catalog)
+                markProfileDirty(connection, userId)
                 connection.commit()
             } catch (failure: Throwable) {
                 runCatching { connection.rollback() }
@@ -256,6 +347,7 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
                 it.setObject(2, userId)
                 if (it.executeUpdate() == 0) throw NoSuchElementException("Playlist not found")
             }
+            markProfileDirty(connection, userId)
         }
     }
 
@@ -272,15 +364,31 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
     fun savePreferences(userId: UUID, request: PreferencesRequest) {
         require(request.crossfadeSeconds in 0..12)
         dataSource.connection.use { connection ->
-            connection.prepareStatement("UPDATE user_preferences SET crossfade_enabled = ?, crossfade_seconds = ?, learn_from_habits = ? WHERE user_id = ?").use {
-                it.setBoolean(1, request.crossfadeEnabled)
-                it.setInt(2, request.crossfadeSeconds)
-                it.setBoolean(3, request.learnFromHabits)
-                it.setObject(4, userId)
-                it.executeUpdate()
-            }
+            connection.autoCommit = false
+            try {
+                val previousLearning = connection.prepareStatement(
+                    "SELECT learn_from_habits FROM user_preferences WHERE user_id = ? FOR UPDATE",
+                ).use {
+                    it.setObject(1, userId)
+                    it.executeQuery().use { rows -> if (rows.next()) rows.getBoolean(1) else null }
+                }
+                connection.prepareStatement("UPDATE user_preferences SET crossfade_enabled = ?, crossfade_seconds = ?, learn_from_habits = ? WHERE user_id = ?").use {
+                    it.setBoolean(1, request.crossfadeEnabled)
+                    it.setInt(2, request.crossfadeSeconds)
+                    it.setBoolean(3, request.learnFromHabits)
+                    it.setObject(4, userId)
+                    it.executeUpdate()
+                }
+                if (previousLearning != null && previousLearning != request.learnFromHabits) markProfileDirty(connection, userId)
+                connection.commit()
+            } catch (failure: Throwable) {
+                runCatching { connection.rollback() }
+                throw failure
+            } finally { connection.autoCommit = true }
         }
     }
+
+    fun setRecommendationFavorite(userId: UUID, trackId: String, enabled: Boolean) = setFavorite(userId, trackId, enabled)
 
     private fun replacePlaylistTracks(connection: Connection, playlistId: UUID, input: List<String>, catalog: CatalogRepository) {
         if (input.size > 1000 || input.distinct().size != input.size) throw IllegalArgumentException("Invalid playlist track list")
@@ -303,6 +411,16 @@ internal class UserMusicRepository(private val dataSource: DataSource) {
 
     private fun validatePlaylistName(value: String): String = value.trim().also { require(it.length in 1..120) }
 
+    private fun markProfileDirty(connection: Connection, userId: UUID) {
+        connection.prepareStatement(
+            "INSERT INTO user_taste_profiles(user_id,revision) VALUES (?,1) ON CONFLICT(user_id) DO UPDATE SET revision=user_taste_profiles.revision+1,updated_at=now()",
+        ).use { it.setObject(1, userId); it.executeUpdate() }
+    }
+
+    private companion object {
+        const val PROFILE_LISTEN_THRESHOLD = 0.2f
+    }
+
     private fun TrackRecord.descriptorForPersonal(): PersonalTrack {
         val artistKey = artist?.trim()?.lowercase().orEmpty()
         val titleKey = title.trim().lowercase()
@@ -321,4 +439,7 @@ internal data class SmartInputs(
     val history: List<SmartHistoryEvent>,
     val personal: PersonalInputs,
     val playlists: List<Set<TrackId>>,
+    val learningEnabled: Boolean,
+    val favoriteTrackIds: Set<String>,
+    val playlistTrackIds: Set<String>,
 )
