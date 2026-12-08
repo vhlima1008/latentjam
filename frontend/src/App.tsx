@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
-import { api, ApiError, type Album, type AnalysisJob, type Artist, type HistoryEntry, type Member, type MetadataAlbumSummary, type MetadataArtistSummary, type MetadataTrackReference, type Playlist, type Preferences, type Track, type User } from "./api";
+import { api, ApiError, type Album, type AnalysisJob, type Artist, type HistoryEntry, type HomeFeed, type Member, type MetadataAlbumSummary, type MetadataArtistSummary, type MetadataTrackReference, type Playlist, type Preferences, type RecommendationFeedback, type RecommendationMix, type RecommendationRefreshResult, type Track, type User } from "./api";
 import { PlayerProvider, usePlayer } from "./player";
 import { ThemeProvider, useTheme, type ThemePreference } from "./theme";
 import { Artwork } from "./components/music/artwork";
@@ -8,6 +8,7 @@ import { TrackRow } from "./components/music/track-row";
 import { ArtistCard } from "./components/music/artist-card";
 import { AlbumCard } from "./components/music/album-card";
 import { PlaylistCard } from "./components/music/playlist-card";
+import { RecommendationSection } from "./components/music/recommendation-section";
 import { GlassSurface } from "./components/one-ui/glass-surface";
 import { PageHeader } from "./components/one-ui/page-header";
 import { EmptyState } from "./components/one-ui/empty-state";
@@ -44,11 +45,11 @@ import { VolumeIcon } from "./components/ui/volume";
 import { WaypointsIcon } from "./components/ui/waypoints";
 import { XIcon } from "./components/ui/x";
 
-type Page = "home" | "search" | "tracks" | "artists" | "albums" | "favorites" | "playlists" | "history" | "library" | "settings" | "admin" | "password";
+type Page = "home" | "mix" | "search" | "tracks" | "artists" | "albums" | "favorites" | "playlists" | "history" | "library" | "settings" | "admin" | "password";
 type IconName = "home" | "search" | "music" | "artists" | "albums" | "favorites" | "playlists" | "history" | "settings" | "admin";
 type ArtistTrackPage = { artistId: string; nextOffset: number };
 const pageLabels: Record<Page, string> = {
-  home: "Para você", search: "Pesquisar", tracks: "Músicas", artists: "Artistas", albums: "Álbuns",
+  home: "Para você", mix: "Mix", search: "Pesquisar", tracks: "Músicas", artists: "Artistas", albums: "Álbuns",
   favorites: "Favoritos", playlists: "Playlists", history: "Histórico", library: "Biblioteca",
   settings: "Configurações", admin: "Administração", password: "Alterar senha",
 };
@@ -81,20 +82,29 @@ function RecommendationIndicator() {
   );
 }
 
-function routeFromLocation(): { page: Page; query: string } {
+function routeFromLocation(): { page: Page; query: string; mixId: string | null } {
   const hash = window.location.hash.replace(/^#\/?/u, "");
   const [route = "home", query = ""] = hash.split("?", 2);
-  const candidate = route as Page;
+  const [candidateRoute = "home", encodedMixId] = route.split("/", 2);
+  const candidate = candidateRoute as Page;
+  const page = candidate === "mix" ? (encodedMixId ? "mix" : "home") : validPages.has(candidate) ? candidate : "home";
+  let mixId: string | null = null;
+  if (page === "mix" && encodedMixId) {
+    try { mixId = decodeURIComponent(encodedMixId); }
+    catch { return { page: "home", query: "", mixId: null }; }
+  }
   return {
-    page: validPages.has(candidate) ? candidate : "home",
+    page,
     query: new URLSearchParams(query).get("q") ?? "",
+    mixId,
   };
 }
 
-function writeRoute(page: Page, query = "", replace = false) {
+function writeRoute(page: Page, query = "", replace = false, routeId?: string) {
   const suffix = page === "search" && query ? "?q=" + encodeURIComponent(query) : "";
   const method = replace ? "replaceState" : "pushState";
-  window.history[method]({ page }, "", "#/" + page + suffix);
+  const route = page === "mix" && routeId ? `mix/${encodeURIComponent(routeId)}` : page;
+  window.history[method]({ page, routeId }, "", "#/" + route + suffix);
 }
 
 function errorForUser(reason: unknown, fallback: string): string {
@@ -195,6 +205,25 @@ async function hydrateMetadataTracks(references: MetadataTrackReference[]): Prom
 function formatTime(seconds: number) {
   const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
   return Math.floor(safe / 60) + ":" + String(safe % 60).padStart(2, "0");
+}
+
+function homePersonalizationMessage(feed: HomeFeed): string {
+  if (feed.profileStatus === "BUILDING") return "Estamos preparando novas recomendações.";
+  if (!feed.learningEnabled) return "Aprendizado com seus hábitos desativado.";
+  if (feed.profileStatus === "COLD_START") return "Ouça algumas faixas para formar suas recomendações.";
+  if (feed.profileStatus === "FAILED") return "As recomendações disponíveis continuam acessíveis.";
+  return feed.personalized ? "Sugestões personalizadas para você." : "Sugestões baseadas no seu acervo.";
+}
+
+function formatDateTime(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+function cleanRecommendationText(value: string | null | undefined): string {
+  return (value ?? "").replace(/\bSMART\b/giu, "").replace(/\s{2,}/gu, " ").replace(/\s+([,.])/gu, "$1").trim();
 }
 
 function dateTime(timestamp: number) {
@@ -365,7 +394,7 @@ function Sidebar({
             <span>LatentJam</span>
           </a>
           <nav className="sidebar-navigation" aria-label="Navegação principal">
-            {desktopNavigation.map((item) => <AppNavigationLink key={item.page} {...item} active={page === item.page || (page === "tracks" && item.page === "tracks")} onNavigate={navigate} />)}
+            {desktopNavigation.map((item) => <AppNavigationLink key={item.page} {...item} active={page === item.page || (page === "mix" && item.page === "home")} onNavigate={navigate} />)}
           </nav>
           <section className="sidebar-playlists" aria-labelledby="sidebar-playlists-title">
             <div className="sidebar-section-title"><h2 id="sidebar-playlists-title">Suas playlists</h2><span>{playlists.length}</span></div>
@@ -448,14 +477,20 @@ function LoginOrFirstRun() {
 function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (user: User | null) => void }) {
   const player = usePlayer();
   const [page, setPage] = useState<Page>(() => routeFromLocation().page);
+  const [mixId, setMixId] = useState<string | null>(() => routeFromLocation().mixId);
   const [searchInput, setSearchInput] = useState(() => routeFromLocation().query);
   const [searchQuery, setSearchQuery] = useState(() => routeFromLocation().query);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [favorites, setFavorites] = useState<Track[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
-  const [homeArtists, setHomeArtists] = useState<Artist[]>([]);
-  const [homeAlbums, setHomeAlbums] = useState<Album[]>([]);
+  const [homeFeed, setHomeFeed] = useState<HomeFeed | null>(null);
+  const [homeTracksError, setHomeTracksError] = useState(false);
+  const [homePlaylistsError, setHomePlaylistsError] = useState(false);
+  const [mixDetails, setMixDetails] = useState<RecommendationMix | null>(null);
+  const [savedMixIds, setSavedMixIds] = useState<Set<string>>(() => new Set());
+  const [mixSaving, setMixSaving] = useState(false);
+  const [refreshingHome, setRefreshingHome] = useState(false);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyTracks, setHistoryTracks] = useState<Track[]>([]);
@@ -475,6 +510,8 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   const [deleteCandidate, setDeleteCandidate] = useState<Playlist | null>(null);
   const [trackToPlaylist, setTrackToPlaylist] = useState<Track | null>(null);
 
+  const byId = useMemo(() => new Map([...tracks, ...favorites, ...historyTracks, ...detailTracks].map((track) => [track.id, track])), [tracks, favorites, historyTracks, detailTracks]);
+
   const refreshPlaylists = useCallback(async () => {
     const next = await api.get<Playlist[]>("/api/playlists");
     setPlaylists(next);
@@ -490,10 +527,12 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     const syncLocation = () => {
       const route = routeFromLocation();
       setPage(route.page);
+      setMixId(route.mixId);
       setSearchInput(route.query);
       setSearchQuery(route.query);
       setDetailTitle(null);
       setDetailArtistPage(null);
+      setMixDetails(null);
     };
     window.addEventListener("popstate", syncLocation);
     window.addEventListener("hashchange", syncLocation);
@@ -513,6 +552,8 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     setDetailTitle(null);
     setDetailTracks([]);
     setDetailArtistPage(null);
+    setMixId(null);
+    setMixDetails(null);
     setPageError(null);
     if (nextPage !== "search") {
       setSearchInput("");
@@ -534,23 +575,23 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     const load = async () => {
       try {
         if (page === "home") {
-          const [trackResult, playlistResult, historyResult, artistResult, albumResult] = await Promise.allSettled([
-            api.get<Track[]>(tracksUrl({ limit: 12 })),
+          setHomeTracksError(false);
+          setHomePlaylistsError(false);
+          const [feedResult, playlistResult, tracksResult] = await Promise.allSettled([
+            api.get<HomeFeed>("/api/home"),
             api.get<Playlist[]>("/api/playlists"),
-            api.get<HistoryEntry[]>("/api/history?limit=12"),
-            loadArtistSummaries(6),
-            loadAlbumSummaries(6),
+            api.get<Track[]>(tracksUrl({ limit: 12, offset: 0 })),
           ]);
-          if (trackResult.status === "rejected") throw trackResult.reason;
-          const recent = historyResult.status === "fulfilled" ? historyResult.value : [];
-          const recentTracks = recent.length ? await hydrateHistory(recent) : [];
+          if (feedResult.status === "rejected") throw feedResult.reason;
           if (!active) return;
-          setTracks(trackResult.value);
+          setHomeFeed(feedResult.value);
           setPlaylists(playlistResult.status === "fulfilled" ? playlistResult.value : []);
-          setHistory(recent);
-          setHistoryTracks(recentTracks);
-          setHomeArtists(artistResult.status === "fulfilled" ? artistResult.value : []);
-          setHomeAlbums(albumResult.status === "fulfilled" ? albumResult.value : []);
+          setTracks(tracksResult.status === "fulfilled" ? tracksResult.value : []);
+          setHomePlaylistsError(playlistResult.status === "rejected");
+          setHomeTracksError(tracksResult.status === "rejected");
+        } else if (page === "mix" && mixId) {
+          const result = await api.get<RecommendationMix>(`/api/recommendations/mixes/${encodeURIComponent(mixId)}`);
+          if (active) setMixDetails(result);
         } else if (page === "search" || page === "tracks") {
           const result = await api.get<Track[]>(tracksUrl({ limit: 300, offset: 0, query: page === "search" ? searchQuery : "" }));
           if (active) { setTracks(result); setTrackOffset(result.length); }
@@ -571,7 +612,11 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
           if (active) { setHistory(entries); setHistoryTracks(records); }
         }
       } catch (reason) {
-        if (active) setPageError(errorForUser(reason, page === "albums" ? "Os álbuns não puderam ser carregados. Tente novamente." : "Os dados desta seção não puderam ser carregados. Tente novamente."));
+        if (active) setPageError(errorForUser(reason,
+          page === "albums" ? "Os álbuns não puderam ser carregados. Tente novamente."
+            : page === "mix" ? "Este mix não pôde ser carregado. Tente novamente."
+              : page === "home" ? "As recomendações não puderam ser carregadas. Tente novamente."
+                : "Os dados desta seção não puderam ser carregados. Tente novamente."));
       } finally {
         if (active) setLoading(false);
       }
@@ -579,15 +624,109 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
 
     void load();
     return () => { active = false; };
-  }, [page, searchQuery, retryToken, refreshPlaylists]);
+  }, [page, mixId, searchQuery, retryToken, refreshPlaylists]);
 
-  const byId = useMemo(() => new Map([...tracks, ...favorites, ...historyTracks, ...detailTracks].map((track) => [track.id, track])), [tracks, favorites, historyTracks, detailTracks]);
-  const recentHistoryTracks = useMemo(() => history.flatMap((entry) => {
-    const track = byId.get(entry.trackId);
-    return track ? [{ entry, track }] : [];
-  }), [history, byId]);
+  useEffect(() => {
+    if (page !== "home" || homeFeed?.profileStatus !== "BUILDING") return;
+    let active = true;
+    let timer: number | undefined;
+    let loggedPollError = false;
+    const pollHome = async () => {
+      try {
+        const feed = await api.get<HomeFeed>("/api/home");
+        if (!active) return;
+        loggedPollError = false;
+        setHomeFeed(feed);
+        if (feed.profileStatus === "BUILDING") timer = window.setTimeout(() => { void pollHome(); }, 5000);
+      } catch (reason) {
+        if (!active) return;
+        if (!loggedPollError) {
+          console.error("Não foi possível verificar o estado das recomendações.", reason);
+          loggedPollError = true;
+        }
+        timer = window.setTimeout(() => { void pollHome(); }, 5000);
+      }
+    };
+    timer = window.setTimeout(() => { void pollHome(); }, 5000);
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [page, homeFeed?.profileStatus]);
 
   const playTracks = useCallback((items: Track[], index: number, surface = "COLLECTION") => player.playList(items, index, surface), [player]);
+
+  const openMix = (id: string) => {
+    setPage("mix");
+    setMixId(id);
+    setMixDetails(null);
+    setDetailTitle(null);
+    setDetailTracks([]);
+    setPageError(null);
+    setSearchInput("");
+    setSearchQuery("");
+    writeRoute("mix", "", false, id);
+  };
+
+  const refreshRecommendations = async () => {
+    if (refreshingHome) return;
+    setRefreshingHome(true);
+    try {
+      if (homeFeed?.profileStatus === "BUILDING") {
+        const feed = await api.get<HomeFeed>("/api/home");
+        setHomeFeed(feed);
+        if (feed.profileStatus === "BUILDING") toast.message("A atualização ainda está em andamento.");
+        else toast.success("Recomendações atualizadas");
+        return;
+      }
+      const result = await api.post<RecommendationRefreshResult>("/api/recommendations/refresh");
+      const feed = await api.get<HomeFeed>("/api/home");
+      setHomeFeed({ ...feed, profileStatus: result.profileStatus });
+      if (result.status === "BUILDING") {
+        toast.message("Atualização solicitada", { description: "As recomendações serão preparadas em segundo plano." });
+      } else {
+        toast.success("Recomendações atualizadas");
+      }
+    } catch (reason) {
+      toast.error(errorForUser(reason, "Não foi possível atualizar as recomendações."));
+    } finally {
+      setRefreshingHome(false);
+    }
+  };
+
+  const saveRecommendationMix = async () => {
+    if (!mixDetails || mixSaving) return;
+    setMixSaving(true);
+    try {
+      const result = await api.post<Playlist | { playlist: Playlist }>(`/api/recommendations/mixes/${encodeURIComponent(mixDetails.id)}/save`);
+      const saved = "playlist" in result ? result.playlist : result;
+      setPlaylists((current) => [saved, ...current.filter((playlist) => playlist.id !== saved.id)]);
+      setSavedMixIds((current) => new Set(current).add(mixDetails.id));
+      toast.success("Mix salvo nas playlists", { description: saved.name });
+    } catch (reason) {
+      toast.error(errorForUser(reason, "Não foi possível salvar este mix."));
+    } finally {
+      setMixSaving(false);
+    }
+  };
+  const playMixRandomly = () => {
+    if (!mixDetails?.tracks.length) return;
+    const shuffled = [...mixDetails.tracks];
+    for (let index = shuffled.length - 1; index > 0; index--) {
+      const swapIndex = Math.floor(Math.random() * (index + 1));
+      [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex]!, shuffled[index]!];
+    }
+    player.setShuffle(true);
+    player.playList(shuffled, 0, "FOR_YOU");
+  };
+  const enqueueRecommendationMix = () => {
+    if (!mixDetails?.tracks.length) return;
+    const queuedIds = new Set([player.current?.track.id, ...player.queue.map((entry) => entry.track.id)]);
+    const addedCount = mixDetails.tracks.filter((track) => !queuedIds.has(track.id)).length;
+    player.enqueue(mixDetails.tracks);
+    if (addedCount) toast.success(`${addedCount} ${addedCount === 1 ? "faixa adicionada" : "faixas adicionadas"} à fila`);
+    else toast.message("As faixas deste mix já estão na fila.");
+  };
   const updateFavorite = async (track: Track): Promise<boolean> => {
     const favorite = !track.favorite;
     try {
@@ -597,6 +736,11 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
       setFavorites((items) => favorite ? [{ ...track, favorite }, ...items.filter((item) => item.id !== track.id)] : items.filter((item) => item.id !== track.id));
       setHistoryTracks(update);
       setPlaylists((items) => items.map((playlist) => ({ ...playlist, tracks: update(playlist.tracks) })));
+      setHomeFeed((current) => current ? { ...current, sections: current.sections.map((section) => ({
+        ...section,
+        items: section.items.map((item) => item.track?.id === track.id ? { ...item, track: { ...item.track, favorite } } : item),
+      })) } : current);
+      setMixDetails((current) => current ? { ...current, tracks: update(current.tracks) } : current);
       return true;
     } catch (reason) {
       toast.error(errorForUser(reason, "Não foi possível atualizar os favoritos."));
@@ -604,7 +748,26 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
     }
   };
 
-  const rows = (items: Track[], surface = "COLLECTION", compact = false) => (
+  const submitRecommendationFeedback = async (trackId: string, feedback: RecommendationFeedback) => {
+    try {
+      await api.post<void>("/api/recommendations/feedback", { trackId, feedback });
+      if (feedback === "NOT_INTERESTED") {
+        setHomeFeed((current) => current ? {
+          ...current,
+          sections: current.sections.map((section) => ({
+            ...section,
+            items: section.items.filter((item) => item.track?.id !== trackId),
+          })),
+        } : current);
+        setMixDetails((current) => current ? { ...current, tracks: current.tracks.filter((track) => track.id !== trackId) } : current);
+      }
+      toast.success(feedback === "LIKE" ? "Preferência registrada" : "Recomendações ajustadas");
+    } catch (reason) {
+      toast.error(errorForUser(reason, "Não foi possível registrar sua preferência."));
+    }
+  };
+
+  const rows = (items: Track[], surface = "COLLECTION", compact = false, recommendationFeedback = false) => (
     <div className="track-list" role="list">
       {items.map((track, index) => <TrackRow
         key={track.id + ":" + index}
@@ -614,6 +777,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         onPlay={() => playTracks(items, index, surface)}
         onFavorite={() => void updateFavorite(track)}
         onSimilar={() => void findSimilar(track)}
+        onRecommendationFeedback={recommendationFeedback ? (feedback) => void submitRecommendationFeedback(track.id, feedback) : undefined}
         onEnqueue={() => player.enqueue([track])}
         onAddToPlaylist={() => requestAddToPlaylist(track)}
       />)}
@@ -761,17 +925,19 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   const handleSearch = (value: string) => {
     setSearchInput(value);
     if (page !== "search") {
-      setPage("search"); setPageError(null); setDetailTitle(null); setDetailTracks([]);
+      setPage("search"); setMixId(null); setMixDetails(null); setPageError(null); setDetailTitle(null); setDetailTracks([]);
       writeRoute("search", value.trim());
     }
   };
 
   const handleTrackPlay = (items: Track[], index: number, surface = "COLLECTION") => playTracks(items, index, surface);
-  const pageTitle = page === "tracks" && detailTitle ? detailTitle : pageLabels[page];
+  const mixSaved = !!mixDetails && savedMixIds.has(mixDetails.id);
+  const pageTitle = page === "tracks" && detailTitle ? detailTitle : page === "mix" && mixDetails ? cleanRecommendationText(mixDetails.title) || pageLabels.mix : pageLabels[page];
   const pageDescription: Partial<Record<Page, string>> = {
     home: "Música do seu acervo, guiada pelo som.",
     search: "Encontre músicas, artistas e álbuns no seu acervo.",
     tracks: "Todas as faixas disponíveis na biblioteca.",
+    mix: "Uma seleção para continuar ouvindo.",
     artists: "Artistas presentes na sua biblioteca.",
     albums: "Álbuns presentes na sua biblioteca.",
     favorites: "As faixas que você guardou para ouvir de novo.",
@@ -788,21 +954,28 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   else if (page === "library") content = <LibraryPage navigate={navigate} />;
   else if (page === "home") content = loading ? <LoadingRows /> : (
     <div className="home-content">
-      {(homeArtists.length > 0 || homeAlbums.length > 0) && <div className="home-entity-sections">
-        {homeAlbums.length > 0 && <section className="home-section">
-          <SectionHeading title="Álbuns" action={<Button variant="ghost" onClick={() => navigate("albums")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeAlbums.map((album) => <AlbumCard key={album.id ?? album.name + album.artist} album={album} onOpen={() => void openAlbum(album)} />)}</div>
-        </section>}
-        {homeArtists.length > 0 && <section className="home-section">
-          <SectionHeading title="Artistas" action={<Button variant="ghost" onClick={() => navigate("artists")}>Todos <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-          <div className="horizontal-collection-row">{homeArtists.map((artist) => <ArtistCard key={artist.id ?? artist.name} artist={artist} onOpen={() => void openArtist(artist)} />)}</div>
-        </section>}
-      </div>}
-      {tracks.length > 0 && <section className="home-section">
+      {homeFeed && <p className="home-feed-status" role="status">{homePersonalizationMessage(homeFeed)}</p>}
+      {homeFeed?.sections.map((section) => <RecommendationSection
+        key={section.id}
+        section={section}
+        activeTrackId={player.current?.track.id}
+        onPlayTracks={handleTrackPlay}
+        onFavorite={(track) => { void updateFavorite(track); }}
+        onSimilar={(track) => { void findSimilar(track); }}
+        onEnqueue={(track) => player.enqueue([track])}
+        onAddToPlaylist={requestAddToPlaylist}
+        onFeedback={(trackId, feedback) => { void submitRecommendationFeedback(trackId, feedback); }}
+        onOpenMix={openMix}
+        onOpenArtist={(artist) => { void openArtist(artist); }}
+        onOpenAlbum={(album) => { void openAlbum(album); }}
+      />)}
+      {homeTracksError && <ErrorState message="As músicas da biblioteca não puderam ser carregadas." onRetry={() => setRetryToken((token) => token + 1)} />}
+      {!homeTracksError && tracks.length > 0 && <section className="home-section">
         <SectionHeading title="Músicas da biblioteca" action={<Button variant="ghost" onClick={() => navigate("tracks")}>Todas as músicas <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         {rows(tracks.slice(0, 5), "FOR_YOU", true)}
       </section>}
-      {playlists.length > 0 && <section className="home-section">
+      {homePlaylistsError && <ErrorState message="As playlists não puderam ser carregadas." onRetry={() => setRetryToken((token) => token + 1)} />}
+      {!homePlaylistsError && playlists.length > 0 && <section className="home-section">
         <SectionHeading title="Suas playlists" action={<Button variant="ghost" onClick={() => navigate("playlists")}>Ver playlists <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
         <div className="horizontal-collection-row">{playlists.slice(0, 6).map((playlist) => <button className="home-playlist-tile" key={playlist.id} onClick={() => playlist.tracks.length ? player.playList(playlist.tracks, 0) : navigate("playlists")}>
           <Artwork track={playlist.tracks[0]} mode="playlist" alt="" size={180} />
@@ -814,13 +987,31 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         {rows(recommendations.map((item) => item.track), "FOR_YOU", true)}
         <p className="recommendation-caption">As pontuações retornadas pelo mecanismo não são exibidas como uma classificação absoluta.</p>
       </section>}
-      {recentHistoryTracks.length > 0 && <section className="home-section">
-        <SectionHeading title="Ouvir novamente" action={<Button variant="ghost" onClick={() => navigate("history")}>Ver histórico <ArrowRightIcon size={16} className="button-icon" aria-hidden="true" /></Button>} />
-        {rows(recentHistoryTracks.slice(0, 5).map(({ track }) => track), "FOR_YOU", true)}
-      </section>}
-      {!tracks.length && !homeAlbums.length && !homeArtists.length && !playlists.length && !recentHistoryTracks.length && <EmptyState title="Sua biblioteca está pronta para começar" description={user.role === "OWNER" ? "Sincronize o acervo na Administração para ver músicas, álbuns e artistas." : "Peça ao Owner da biblioteca para sincronizar as músicas."} icon={<AudioLinesIcon size={24} />} action={user.role === "OWNER" ? <Button onClick={() => navigate("admin")}>Abrir Administração</Button> : undefined} />}
+      {!homeFeed?.sections.some((section) => section.items.length) && !tracks.length && !playlists.length && !recommendations.length && !homeTracksError && !homePlaylistsError && <EmptyState title="Sua biblioteca está pronta para começar" description={user.role === "OWNER" ? "Sincronize o acervo na Administração para ver músicas, álbuns e artistas." : "Peça ao Owner da biblioteca para sincronizar as músicas."} icon={<AudioLinesIcon size={24} />} action={user.role === "OWNER" ? <Button onClick={() => navigate("admin")}>Abrir Administração</Button> : undefined} />}
     </div>
   );
+  else if (page === "mix") content = loading ? <LoadingRows /> : mixDetails ? <div className="mix-detail-layout">
+    <section className="mix-detail-overview" aria-label="Detalhes da seleção">
+      <Artwork className="mix-detail-artwork" track={mixDetails.tracks[0]} src={mixDetails.artworkUrl} mode="playlist" alt={`Capa de ${cleanRecommendationText(mixDetails.title) || "mix"}`} size={260} />
+      <div className="mix-detail-copy">
+        <p className="section-kicker">{mixDetails.personalized ? "FEITO PARA VOCÊ" : "DO SEU ACERVO"}</p>
+        {(cleanRecommendationText(mixDetails.description) || cleanRecommendationText(mixDetails.context)) && <p>{cleanRecommendationText(mixDetails.description) || cleanRecommendationText(mixDetails.context)}</p>}
+        <div className="mix-detail-meta">
+          <span>{mixDetails.trackCount} {mixDetails.trackCount === 1 ? "faixa" : "faixas"}</span>
+          {mixDetails.durationMs ? <span>{formatTime(mixDetails.durationMs / 1000)}</span> : null}
+          {mixDetails.artistNames.length ? <span>{mixDetails.artistNames.slice(0, 3).join(", ")}</span> : null}
+        </div>
+        <div className="mix-detail-actions">
+          <Button variant="primary" onClick={() => mixDetails.tracks.length && player.playList(mixDetails.tracks, 0, "FOR_YOU")} disabled={!mixDetails.tracks.length}><PlayIcon size={16} className="button-icon" aria-hidden="true" /> Reproduzir</Button>
+          <Button variant="secondary" onClick={playMixRandomly} disabled={!mixDetails.tracks.length}><WaypointsIcon size={16} className="button-icon" aria-hidden="true" /> Tocar aleatoriamente</Button>
+          <Button variant="secondary" onClick={enqueueRecommendationMix} disabled={!mixDetails.tracks.length}><AudioLinesIcon size={16} className="button-icon" aria-hidden="true" /> Adicionar à fila</Button>
+          <Button variant="secondary" onClick={() => void saveRecommendationMix()} disabled={mixSaved || mixSaving || !mixDetails.tracks.length}>{mixSaving ? "Salvando…" : mixSaved ? "Salvo nas playlists" : "Salvar nas playlists"}</Button>
+        </div>
+        <p className="mix-detail-updated">Atualizado {formatDateTime(mixDetails.generatedAt) ?? "recentemente"}</p>
+      </div>
+    </section>
+    {mixDetails.tracks.length ? rows(mixDetails.tracks, "FOR_YOU", true, true) : <EmptyState title="Esta seleção está sem faixas" description="Volte para as recomendações e escolha outra seleção." action={<Button variant="ghost" onClick={() => navigate("home")}>Voltar para Para você</Button>} icon={<AudioLinesIcon size={24} />} />}
+  </div> : <EmptyState title="Seleção indisponível" description="Volte para Para você e escolha outra recomendação." action={<Button variant="ghost" onClick={() => navigate("home")}>Voltar para Para você</Button>} icon={<AudioLinesIcon size={24} />} />;
   else if (page === "search") content = loading ? <LoadingRows /> : searchQuery ? tracks.length ? <>{rows(tracks, "SEARCH")}{tracks.length >= 300 && <div className="load-more"><Button onClick={() => void loadMoreTracks()} disabled={moreLoading}>{moreLoading ? "Carregando…" : "Carregar mais resultados"}</Button></div>}</> : <EmptyState title="Nenhuma música encontrada" description={`Não encontramos resultados para “${searchQuery}”.`} action={<Button variant="ghost" onClick={() => { setSearchInput(""); setSearchQuery(""); }}>Limpar busca</Button>} /> : <EmptyState title="O que você quer ouvir?" description="Pesquise músicas, artistas ou álbuns que já fazem parte da biblioteca." icon={<SearchIcon size={24} />} />;
   else if (page === "tracks") {
     const visibleTracks = detailTitle ? detailTracks : tracks;
@@ -873,7 +1064,15 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         <div className="app-workspace">
           <HeaderBar user={user} page={page} searchInput={searchInput} onSearch={handleSearch} navigate={navigate} onLogout={onLogout} />
           <main className="app-main" id="main-content">
-            <PageHeader title={pageTitle} description={detailTitle ? `Faixas de ${detailTitle}.` : pageDescription[page]} actions={page === "playlists" ? <Button variant="primary" onClick={() => setEditor(null)}><PlusIcon size={16} className="button-icon" aria-hidden="true" /> Nova playlist</Button> : undefined} />
+            <PageHeader
+              title={pageTitle}
+              description={detailTitle ? `Faixas de ${detailTitle}.` : pageDescription[page]}
+              actions={page === "playlists"
+                ? <Button variant="primary" onClick={() => setEditor(null)}><PlusIcon size={16} className="button-icon" aria-hidden="true" /> Nova playlist</Button>
+                : page === "home" && homeFeed
+                  ? <Button variant="secondary" className="home-refresh-button" onClick={() => void refreshRecommendations()} disabled={refreshingHome || loading}><SparklesIcon size={16} className="button-icon" aria-hidden="true" /> {refreshingHome ? "Atualizando…" : homeFeed.profileStatus === "BUILDING" ? "Verificar andamento" : "Atualizar recomendações"}</Button>
+                  : undefined}
+            />
             {page === "search" && <form className="mobile-search-form" role="search" onSubmit={searchSubmit}>
               <label className="search-field" htmlFor="mobile-search-input"><SearchIcon size={18} aria-hidden="true" /><input id="mobile-search-input" name="q" type="search" placeholder="Pesquisar no seu acervo…" autoComplete="off" value={searchInput} onChange={(event) => onSearchInputChanged(event.target.value)} /></label>
             </form>}
@@ -882,7 +1081,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
         </div>
       </div>
       <nav className="bottom-navigation glass-surface" aria-label="Navegação móvel">
-        <AppNavigationLink page="home" label="Início" icon="home" active={page === "home"} onNavigate={navigate} mobile />
+        <AppNavigationLink page="home" label="Início" icon="home" active={page === "home" || page === "mix"} onNavigate={navigate} mobile />
         <AppNavigationLink page="search" label="Buscar" icon="search" active={page === "search"} onNavigate={navigate} mobile />
         <AppNavigationLink page="library" label="Biblioteca" icon="music" active={["library", "tracks", "artists", "albums", "favorites", "playlists", "history"].includes(page)} onNavigate={navigate} mobile />
       </nav>

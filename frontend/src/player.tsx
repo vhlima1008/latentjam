@@ -82,6 +82,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
   const repeatRef = useRef<RepeatMode>("off");
   const smartRef = useRef(true);
   const startTimeRef = useRef(Date.now());
+  const playbackEventIdRef = useRef<string | null>(null);
   const offsetRef = useRef(0);
   const playedMsRef = useRef(0);
   const lastPositionRef = useRef<number | null>(null);
@@ -135,6 +136,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
     if (!entry) return;
     const durationMs = entry.track.durationMs;
     void api.post("/api/history", {
+      eventId: playbackEventIdRef.current,
       trackId: entry.track.id,
       startedAtMs: startTimeRef.current,
       playedMs: Math.max(0, Math.round(playedMsRef.current)),
@@ -149,7 +151,14 @@ export function PlayerProvider({ children }: PropsWithChildren) {
     }).catch(() => undefined);
   }, [shuffle]);
 
-  const playEntry = useCallback((entry: QueueEntry, rest: QueueEntry[] = [], startKind = "PICK", previousOutcome = { completed: false, skipped: true }) => {
+  useEffect(() => {
+    const heartbeat = window.setInterval(() => {
+      if (playingRef.current && currentRef.current) recordCurrent(false, false);
+    }, 15_000);
+    return () => window.clearInterval(heartbeat);
+  }, [recordCurrent]);
+
+  const playEntry = useCallback((entry: QueueEntry, rest: QueueEntry[] = [], startKind = "PICK", previousOutcome = { completed: false, skipped: false }) => {
     smartEmptyResultTrackRef.current = null;
     if (currentRef.current) {
       recordCurrent(previousOutcome.completed, previousOutcome.skipped);
@@ -184,6 +193,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
     playedMsRef.current = 0;
     lastPositionRef.current = null;
     startTimeRef.current = Date.now();
+    playbackEventIdRef.current = crypto.randomUUID();
     setTime(0);
     setError(null);
     assignSource(slot, started);
@@ -195,6 +205,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
       void audio.play().then(() => {
         playingRef.current = true;
         setPlaying(true);
+        recordCurrent(false, false);
       }).catch(() => {
         playingRef.current = false;
         setPlaying(false);
@@ -404,7 +415,7 @@ export function PlayerProvider({ children }: PropsWithChildren) {
   }, [ensureAudioGraph]);
 
   const stopPlayback = useCallback(() => {
-    recordCurrent(false, true);
+    recordCurrent(false, false);
     if (crossfadeTimerRef.current !== null) window.clearTimeout(crossfadeTimerRef.current);
     crossfadingRef.current = false;
     if (contextRef.current) {

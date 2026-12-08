@@ -109,6 +109,80 @@ export interface HistoryEntry {
   smartSourced: boolean;
 }
 
+export type HomeProfileStatus = "COLD_START" | "READY" | "BUILDING" | "FAILED";
+
+export type HomeSectionType =
+  | "SMART_MIXES"
+  | "WEEKLY_DISCOVERY"
+  | "CONTINUE_LISTENING"
+  | "BECAUSE_YOU_LISTENED"
+  | "RECOMMENDED_TRACKS"
+  | "RECOMMENDED_ARTISTS"
+  | "RECOMMENDED_ALBUMS"
+  | "REDISCOVER"
+  | "RECENTLY_ADDED";
+
+export type HomeFeedItemType = "TRACK" | "MIX" | "ARTIST" | "ALBUM";
+export type RecommendationFeedback = "LIKE" | "NOT_INTERESTED";
+
+export interface HomeFeedItem {
+  id: string;
+  type: HomeFeedItemType;
+  title: string;
+  description: string | null;
+  artworkUrl: string | null;
+  track: Track | null;
+  trackIds: string[];
+  mixId: string | null;
+  trackCount: number | null;
+  durationMs: number | null;
+  artistNames: string[];
+  artistName?: string | null;
+  albumName?: string | null;
+  available: boolean;
+}
+
+export interface HomeFeedSection {
+  id: string;
+  type: HomeSectionType;
+  title: string;
+  description: string | null;
+  personalized: boolean;
+  items: HomeFeedItem[];
+  generatedAt: string;
+  refreshAt: string | null;
+  context: string | null;
+}
+
+export interface HomeFeed {
+  generatedAt: string;
+  personalized: boolean;
+  learningEnabled: boolean;
+  profileStatus: HomeProfileStatus;
+  sections: HomeFeedSection[];
+}
+
+export interface RecommendationMix {
+  id: string;
+  title: string;
+  description: string | null;
+  artworkUrl: string | null;
+  trackCount: number;
+  durationMs: number | null;
+  artistNames: string[];
+  tracks: Track[];
+  personalized: boolean;
+  generatedAt: string;
+  refreshAt: string | null;
+  context: string | null;
+}
+
+export interface RecommendationRefreshResult {
+  status: "BUILDING" | "READY";
+  profileStatus: HomeProfileStatus;
+  requestedAt: string;
+}
+
 export interface Preferences {
   crossfadeEnabled: boolean;
   crossfadeSeconds: number;

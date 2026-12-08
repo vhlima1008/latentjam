@@ -1,4 +1,4 @@
-import type { Track } from "../../api";
+import type { RecommendationFeedback, Track } from "../../api";
 import { Artwork } from "./artwork";
 import { ArrowRightIcon } from "../ui/arrow-right";
 import { HeartIcon } from "../ui/heart";
@@ -6,6 +6,7 @@ import { MenuIcon } from "../ui/menu";
 import { PlayIcon } from "../ui/play";
 import { PlusIcon } from "../ui/plus";
 import { SparklesIcon } from "../ui/sparkles";
+import { XIcon } from "../ui/x";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,6 +28,7 @@ export function TrackRow({
   onPlay,
   onFavorite,
   onSimilar,
+  onRecommendationFeedback,
   onEnqueue,
   onAddToPlaylist,
   compact = false,
@@ -36,6 +38,7 @@ export function TrackRow({
   onPlay: () => void;
   onFavorite?: () => void;
   onSimilar?: () => void;
+  onRecommendationFeedback?: (feedback: RecommendationFeedback) => void;
   onEnqueue?: () => void;
   onAddToPlaylist?: () => void;
   compact?: boolean;
@@ -80,6 +83,11 @@ export function TrackRow({
           {onEnqueue && <DropdownMenuItem onSelect={onEnqueue}><ArrowRightIcon size={16} aria-hidden="true" /> Reproduzir a seguir</DropdownMenuItem>}
           {onAddToPlaylist && <DropdownMenuItem onSelect={onAddToPlaylist}><PlusIcon size={16} aria-hidden="true" /> Adicionar a uma playlist</DropdownMenuItem>}
           {onSimilar && <DropdownMenuItem onSelect={onSimilar}><SparklesIcon size={16} aria-hidden="true" /> Encontrar faixas parecidas</DropdownMenuItem>}
+          {onRecommendationFeedback && <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onRecommendationFeedback("LIKE")}><HeartIcon size={16} aria-hidden="true" /> Gostei desta recomendação</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onRecommendationFeedback("NOT_INTERESTED")}><XIcon size={16} aria-hidden="true" /> Não tenho interesse</DropdownMenuItem>
+          </>}
           {onFavorite && <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={onFavorite}><HeartIcon size={16} aria-hidden="true" /> {track.favorite ? "Remover dos favoritos" : "Adicionar aos favoritos"}</DropdownMenuItem>
