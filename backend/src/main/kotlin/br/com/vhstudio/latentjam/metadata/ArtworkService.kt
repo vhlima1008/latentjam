@@ -83,6 +83,7 @@ internal class ArtworkService(
             mimeType = payload.mimeType, width = stored.width, height = stored.height, sha256 = stored.sha256,
             creator = image.creator, attribution = image.attribution ?: image.creator, license = image.license,
             licenseUrl = image.licenseUrl, storageAllowed = true, primary = true,
+            paletteId = repository.ensureArtworkPalette(entityType, entityId).id,
         )
         val id = repository.saveArtwork(artwork)
         repository.saveSource(SourceRecord(entityType, entityId, "artwork", "WIKIMEDIA_COMMONS", image.filename, image.pageUrl,
@@ -115,6 +116,7 @@ internal class ArtworkService(
             externalId = externalId, sourceUrl = sourceUrl, imageUrl = imageUrl, creator = creator,
             attribution = attribution, license = license, licenseUrl = licenseUrl, storageAllowed = storageAllowed,
             width = width, height = height, primary = true, expiresAt = Instant.now().plusSeconds(30L * 24 * 3600),
+            paletteId = repository.ensureArtworkPalette(entityType, entityId).id,
         ))
         repository.saveSource(SourceRecord(entityType, entityId, "artwork", provider, externalId, sourceUrl,
             0.8, license, attribution, storageAllowed, true))
@@ -132,24 +134,31 @@ internal class ArtworkService(
         includeText: Boolean = true,
     ): ArtworkDto? {
         val safeTitle = MetadataNormalizer.display(title) ?: return null
+        if (entityType.equals("TRACK", ignoreCase = true) && repository.trackHasAlbum(entityId)) return null
+        if (repository.hasResolvedRealArtwork(entityType, entityId)) return null
         val safeSubtitle = MetadataNormalizer.display(subtitle)
         val reusableBackground = background?.takeIf {
             it.asset.storageAllowed && it.artwork.storageAllowed &&
+                it.artwork.type.equals("BACKGROUND", ignoreCase = true) &&
                 it.artwork.provider.equals("WIKIMEDIA_COMMONS", ignoreCase = true) &&
                 it.artwork.sourceUrl?.startsWith("https://commons.wikimedia.org/") == true &&
                 !it.artwork.license.isNullOrBlank() && !it.artwork.attribution.isNullOrBlank()
         }
-        val bytes = FallbackArtworkRenderer.render(safeTitle, safeSubtitle, reusableBackground?.asset?.bytes, includeText)
+        val palette = repository.ensureArtworkPalette(entityType, entityId)
+        val templateId = if (entityType.equals("ARTIST", ignoreCase = true)) "artist-monogram-v4" else "release-cover-v4"
+        // Artist cards use a centered monogram in the UI. Keep the persisted circular
+        // avatar free of duplicate text; album and standalone-track covers retain titles.
+        val renderText = includeText && !entityType.equals("ARTIST", ignoreCase = true)
+        val bytes = FallbackArtworkRenderer.render(safeTitle, safeSubtitle, reusableBackground?.asset?.bytes, renderText, palette)
         val stored = persist(bytes, "image/png")
-        val version = if (entityType == "ARTIST" && artworkType == "AVATAR") "v3" else "v2"
+        val version = "v4"
         val fingerprint = "$version-${sha256((entityType + "|" + entityId + "|" + artworkType).toByteArray(StandardCharsets.UTF_8))}"
         val fallbackDescription = if (entityType == "ARTIST") "This is not an artist portrait." else "This is not the original release cover."
         val attribution = reusableBackground?.let {
-            val backgroundLabel = if (it.artwork.type.equals("PHOTO", ignoreCase = true)) "artist photo" else "generic music background"
-            "Composite visual created by LatentJam using a $backgroundLabel from Wikimedia Commons. " +
-                "Photo attribution: ${it.artwork.attribution}. $fallbackDescription"
+            "Generated visual created by LatentJam using a licensed generic music background from Wikimedia Commons. " +
+                "Background attribution: ${it.artwork.attribution}. $fallbackDescription"
         } ?: "Visual generated locally by LatentJam; $fallbackDescription"
-        val creator = reusableBackground?.let { "LatentJam; ${it.artwork.creator ?: it.artwork.attribution} (background photo)" } ?: "LatentJam"
+        val creator = reusableBackground?.let { "LatentJam; ${it.artwork.creator ?: it.artwork.attribution} (generic background)" } ?: "LatentJam"
         val id = repository.saveArtwork(ArtworkRecord(
             entityType = entityType,
             entityId = entityId,
@@ -168,6 +177,10 @@ internal class ArtworkService(
             licenseUrl = reusableBackground?.artwork?.licenseUrl,
             storageAllowed = true,
             primary = false,
+            paletteId = palette.id,
+            fallbackTitle = safeTitle,
+            fallbackSubtitle = safeSubtitle,
+            templateId = templateId,
         ))
         repository.saveSource(SourceRecord(entityType, entityId, "artwork", "LATENTJAM_FALLBACK", fingerprint,
             reusableBackground?.artwork?.sourceUrl, null, reusableBackground?.artwork?.license ?: "LatentJam generated fallback", attribution, true, true))
@@ -261,12 +274,13 @@ internal object FallbackArtworkRenderer {
     private const val MAX_BACKGROUND_EDGE = 1024
     private const val MAX_PIXELS = 32_000_000L
 
-    fun render(title: String, subtitle: String?, backgroundBytes: ByteArray? = null, includeText: Boolean = true): ByteArray {
-        val seed = MessageDigest.getInstance("SHA-256")
-            .digest((title + "|" + subtitle.orEmpty()).toByteArray(StandardCharsets.UTF_8))
-        fun color(offset: Int): Color = Color(24 + (seed[offset].toInt() and 0xff) % 120,
-            24 + (seed[offset + 1].toInt() and 0xff) % 120, 32 + (seed[offset + 2].toInt() and 0xff) % 120)
-
+    fun render(
+        title: String,
+        subtitle: String?,
+        backgroundBytes: ByteArray? = null,
+        includeText: Boolean = true,
+        palette: ArtworkPaletteDto = ArtworkPalettes.forEntity("ALBUM", "$title|${subtitle.orEmpty()}"),
+    ): ByteArray {
         val image = BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB)
         val graphics = image.createGraphics()
         try {
@@ -276,26 +290,34 @@ internal object FallbackArtworkRenderer {
             val background = backgroundBytes?.let(::decodeBackground)
             if (background != null) {
                 drawCoverCrop(graphics, background)
-                graphics.paint = GradientPaint(0f, 0f, Color(55, 43, 141, 142), SIZE.toFloat(), SIZE.toFloat(), Color(105, 45, 135, 150))
+                graphics.paint = GradientPaint(0f, 0f, withAlpha(Color.decode(palette.primaryColor), 125), SIZE.toFloat(), SIZE.toFloat(), withAlpha(Color.decode(palette.secondaryColor), 150))
                 graphics.fillRect(0, 0, SIZE, SIZE)
                 background.flush()
             } else {
-                graphics.paint = GradientPaint(0f, 0f, color(0), SIZE.toFloat(), SIZE.toFloat(), color(8))
+                graphics.paint = GradientPaint(0f, 0f, Color.decode(palette.primaryColor), SIZE.toFloat(), SIZE.toFloat(), Color.decode(palette.secondaryColor))
                 graphics.fillRect(0, 0, SIZE, SIZE)
             }
 
-            graphics.paint = GradientPaint(0f, SIZE * 0.50f, Color(17, 13, 46, 0), 0f, SIZE.toFloat(), Color(21, 13, 44, 115))
+            graphics.paint = GradientPaint(0f, SIZE * 0.50f, Color(0, 0, 0, 0), 0f, SIZE.toFloat(), withAlpha(Color.decode(palette.shapeSecondaryColor), 112))
             graphics.fillRect(0, 0, SIZE, SIZE)
-            graphics.color = Color(255, 255, 255, 30)
+            graphics.color = withAlpha(Color.decode(palette.shapeColor), (palette.shapeOpacity * 255).toInt().coerceIn(0, 255))
             graphics.fill(Ellipse2D.Double(SIZE * 0.42, -SIZE * 0.22, SIZE * 0.82, SIZE * 0.82))
-            graphics.color = Color(22, 15, 57, 75)
+            graphics.color = withAlpha(Color.decode(palette.shapeSecondaryColor), (palette.secondaryShapeOpacity * 255).toInt().coerceIn(0, 255))
             graphics.fill(Ellipse2D.Double(-SIZE * 0.27, SIZE * 0.55, SIZE * 0.84, SIZE * 0.84))
+
+            // Text belongs to this generated raster, so keep its contrast local to the
+            // fallback artwork instead of adding a CSS filter that could touch real art.
+            graphics.paint = GradientPaint(
+                0f, SIZE * 0.24f, Color(0, 0, 0, 0),
+                0f, SIZE.toFloat(), Color(0, 0, 0, 200),
+            )
+            graphics.fillRect(0, 0, SIZE, SIZE)
 
             if (includeText) {
                 graphics.font = Font("SansSerif", Font.BOLD, 38)
                 graphics.color = Color(0, 0, 0, 90)
                 drawWrapped(graphics, title, 38, 312, 440, 47, 3)
-                graphics.color = Color.WHITE
+                graphics.color = Color.decode(palette.textColor)
                 drawWrapped(graphics, title, 36, 310, 440, 47, 3)
                 if (!subtitle.isNullOrBlank()) {
                     graphics.font = Font("SansSerif", Font.PLAIN, 21)
@@ -313,6 +335,8 @@ internal object FallbackArtworkRenderer {
             output.toByteArray()
         }
     }
+
+    private fun withAlpha(color: Color, alpha: Int): Color = Color(color.red, color.green, color.blue, alpha)
 
     private fun decodeBackground(bytes: ByteArray): BufferedImage? {
         if (bytes.isEmpty() || bytes.size > MetadataHttpClient.MAX_IMAGE_BYTES) return null

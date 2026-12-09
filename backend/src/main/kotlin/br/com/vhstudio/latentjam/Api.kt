@@ -514,11 +514,10 @@ private fun AppServices.trackDtos(tracks: List<TrackRecord>, favorites: Set<Stri
     decorateTrackDtos(tracks.map { it.dto(it.id in favorites) })
 
 private fun AppServices.decorateTrackDtos(tracks: List<TrackDto>): List<TrackDto> {
-    val missingCovers = tracks.filter { it.coverUrl == null }.map { it.id }
-    if (missingCovers.isEmpty()) return tracks
-    val albumCovers = metadata.repository.coverArtworkUrls(missingCovers)
+    val resolvedArtwork = metadata.repository.trackArtworkDescriptors(tracks.map { it.id })
     return tracks.map { track ->
-        if (track.coverUrl == null) track.copy(coverUrl = albumCovers[track.id]) else track
+        val artwork = resolvedArtwork[track.id]
+        if (artwork != null) track.copy(coverUrl = artwork.url.takeIf(String::isNotBlank), artwork = artwork) else track
     }
 }
 

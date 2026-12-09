@@ -7,6 +7,7 @@ package br.com.vhstudio.latentjam.music
 import br.com.vhstudio.latentjam.AppConfig
 import br.com.vhstudio.latentjam.metadata.LocalTrackMetadata
 import br.com.vhstudio.latentjam.metadata.MetadataNormalizer
+import br.com.vhstudio.latentjam.metadata.ArtworkDto
 import io.github.nikitasud.latentjam.smart.TrackDescriptor
 import io.github.nikitasud.latentjam.smart.TrackId
 import kotlinx.serialization.Serializable
@@ -45,6 +46,7 @@ internal data class TrackDto(
     val audioUrl: String,
     val favorite: Boolean = false,
     val available: Boolean = true,
+    val artwork: ArtworkDto? = null,
 )
 
 @Serializable

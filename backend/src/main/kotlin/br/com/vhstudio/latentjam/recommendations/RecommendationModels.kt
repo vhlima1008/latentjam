@@ -4,6 +4,7 @@
  */
 package br.com.vhstudio.latentjam.recommendations
 
+import br.com.vhstudio.latentjam.metadata.ArtworkDto
 import br.com.vhstudio.latentjam.music.PlaylistDto
 import br.com.vhstudio.latentjam.music.TrackDto
 import kotlinx.serialization.Serializable
@@ -45,6 +46,7 @@ internal data class HomeItemDto(
     val title: String,
     val description: String? = null,
     val artworkUrl: String? = null,
+    val artwork: ArtworkDto? = null,
     val track: TrackDto? = null,
     val trackIds: List<String> = emptyList(),
     val mixId: String? = null,
@@ -62,6 +64,7 @@ internal data class RecommendationMixDto(
     val title: String,
     val description: String? = null,
     val artworkUrl: String? = null,
+    val artwork: ArtworkDto? = null,
     val trackCount: Int,
     val durationMs: Long,
     val artistNames: List<String>,

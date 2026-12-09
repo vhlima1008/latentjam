@@ -55,15 +55,14 @@ internal class MetadataService(
                 runCatching {
                     val background = when (target.entityType) {
                         "ARTIST" -> GenericFallbackBackgrounds.choose(target.entityType, target.entityId)
-                        "ALBUM", "TRACK" -> artistPhotoBackground(target.subtitle)
-                            ?: GenericFallbackBackgrounds.choose(target.entityType, target.entityId)
+                        "ALBUM", "TRACK" -> GenericFallbackBackgrounds.choose(target.entityType, target.entityId)
                         else -> null
                     }
-                    artwork.saveFallback(
+                    val saved = artwork.saveFallback(
                         target.entityType, target.entityId, target.artworkType, target.title, target.subtitle, background,
                         includeText = target.entityType != "ARTIST",
                     )
-                    stored++
+                    if (saved != null) stored++
                 }.onFailure { System.err.println("metadata local artwork fallback failed kind=${target.entityType} error=${it::class.simpleName}") }
             }
             if (stored > 0) println("metadata local artwork placeholders ensured count=$stored")
@@ -391,7 +390,7 @@ internal class MetadataService(
         if (artistNames.isEmpty()) return
         val current = repository.artworkForEntity("ALBUM", albumId.toString(), "COVER")
         if (current != null && current.provider != FALLBACK_PROVIDER) return
-        val background = artistPhotoBackground(track) ?: GenericFallbackBackgrounds.choose("ALBUM", albumId.toString())
+        val background = GenericFallbackBackgrounds.choose("ALBUM", albumId.toString())
 
         // Keep the catalog visually complete while source lookups are pending or retrying.
         // This non-primary card never short-circuits the ordered provider queue.
@@ -494,7 +493,7 @@ internal class MetadataService(
         }
 
         if (retryTracker.retryAfterSeconds == null) {
-            val finalBackground = artistPhotoBackground(track) ?: GenericFallbackBackgrounds.choose("ALBUM", albumId.toString())
+            val finalBackground = GenericFallbackBackgrounds.choose("ALBUM", albumId.toString())
             artwork.saveFallback("ALBUM", albumId.toString(), "COVER", albumTitle, artistNames.first(), finalBackground)
         }
     }
@@ -566,7 +565,7 @@ internal class MetadataService(
         if (current != null && current.provider != FALLBACK_PROVIDER) return
         val title = MetadataNormalizer.display(track.title) ?: return
         val artist = MetadataNormalizer.display(track.artist ?: track.albumArtist) ?: return
-        val background = artistPhotoBackground(track) ?: GenericFallbackBackgrounds.choose("TRACK", track.id)
+        val background = GenericFallbackBackgrounds.choose("TRACK", track.id)
         if (current == null || background != null) artwork.saveFallback("TRACK", track.id, "COVER", title, artist, background)
         if (config.wikimediaCommonsEnabled) {
             val images = providerResult("WIKIMEDIA_COMMONS", retryTracker) { commons.search("\"$artist\" \"$title\"") }.orEmpty()
@@ -575,35 +574,9 @@ internal class MetadataService(
             if (selected != null && saveCommons("TRACK", track.id, "COVER", selected.image, selected.score, retryTracker)) return
         }
         if (retryTracker.retryAfterSeconds == null) {
-            val finalBackground = artistPhotoBackground(track) ?: GenericFallbackBackgrounds.choose("TRACK", track.id)
+            val finalBackground = GenericFallbackBackgrounds.choose("TRACK", track.id)
             artwork.saveFallback("TRACK", track.id, "COVER", title, artist, finalBackground)
         }
-    }
-
-    /** Only a locally stored, reusable Commons portrait may be composited into a persistent card. */
-    private suspend fun artistPhotoBackground(track: TrackRecord): FallbackArtworkBackground? {
-        val artistNames = listOfNotNull(track.artist, track.albumArtist)
-            .mapNotNull(MetadataNormalizer::display).distinctBy(MetadataNormalizer::key)
-        return artistPhotoBackground(artistNames)
-    }
-
-    private suspend fun artistPhotoBackground(name: String?): FallbackArtworkBackground? =
-        artistPhotoBackground(listOfNotNull(MetadataNormalizer.display(name)))
-
-    private suspend fun artistPhotoBackground(names: List<String>): FallbackArtworkBackground? {
-        for (name in names) {
-            val identity = "artist:${MetadataNormalizer.key(name)}"
-            val artistId = repository.artistIdForIdentity(identity) ?: continue
-            val photo = repository.artworkForEntity("ARTIST", artistId.toString(), "PHOTO") ?: continue
-            if (!photo.provider.equals("WIKIMEDIA_COMMONS", ignoreCase = true) || !photo.storageAllowed) continue
-            if (photo.sourceUrl?.startsWith("https://commons.wikimedia.org/") != true ||
-                photo.license.isNullOrBlank() || photo.attribution.isNullOrBlank()) continue
-            val photoId = runCatching { UUID.fromString(photo.id) }.getOrNull() ?: continue
-            val asset = runCatching { artwork.load(photoId) }.getOrNull() ?: continue
-            if (!asset.storageAllowed) continue
-            return FallbackArtworkBackground(asset, photo)
-        }
-        return null
     }
 
     private suspend fun enrichLocalArtistArtwork(track: TrackRecord, retryTracker: ProviderRetryTracker) {

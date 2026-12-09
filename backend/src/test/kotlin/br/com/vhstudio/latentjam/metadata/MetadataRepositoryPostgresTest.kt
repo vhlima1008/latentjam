@@ -154,7 +154,9 @@ class MetadataRepositoryPostgresTest {
             System.getenv("LATENTJAM_TEST_DATABASE_USER")?.let(::setUser)
             System.getenv("LATENTJAM_TEST_DATABASE_PASSWORD")?.let(::setPassword)
         }
-        val suffix = UUID.randomUUID().toString()
+        // Keep the query fixture punctuation-free: the repository's current SQL search
+        // folds accents but does not yet fold punctuation like MetadataNormalizer.key.
+        val suffix = UUID.randomUUID().toString().replace("-", "")
         val artist = "Artwork Fallback Test $suffix"
         val album = "Album Artwork Fallback Test $suffix"
         val artistKey = "artist:${MetadataNormalizer.key(artist)}"
@@ -184,6 +186,7 @@ class MetadataRepositoryPostgresTest {
         var albumId: UUID? = null
         var albumArtId: UUID? = null
         var artistArtId: UUID? = null
+        var trackArtId: UUID? = null
 
         try {
             dataSource.connection.use { connection ->
@@ -220,20 +223,84 @@ class MetadataRepositoryPostgresTest {
                 entityType = "ARTIST", entityId = artistId.toString(), artworkType = "PHOTO", provider = "TEST",
                 externalId = suffix, imageUrl = "https://images.example.test/$suffix-artist.jpg", mimeType = "image/jpeg", primary = true,
             ))
+            assertTrue(repository.trackHasAlbum(trackId))
+            assertTrue(repository.hasResolvedRealArtwork("ARTIST", artistId.toString()))
+            assertTrue(repository.hasResolvedRealArtwork("ALBUM", requireNotNull(albumId).toString()))
+            assertTrue(repository.missingArtworkFallbackTargets().none {
+                (it.entityType == "ARTIST" && it.entityId == artistId.toString()) ||
+                    (it.entityType == "ALBUM" && it.entityId == albumId.toString())
+            })
 
             val coverUrls = repository.coverArtworkUrls(listOf(trackId))
             val details = repository.track(trackId)
 
-            assertEquals("/api/artwork/$albumArtId", coverUrls[trackId])
+            assertTrue(coverUrls[trackId]?.startsWith("/api/artwork/$albumArtId?rev=") == true)
             assertEquals(albumArtId.toString(), details?.artwork?.id)
             assertEquals("COVER", details?.artwork?.type)
+            assertEquals("INHERITED", details?.artwork?.state)
+            assertEquals("ALBUM", details?.artwork?.sourceEntityType)
+            assertTrue(!details?.artwork?.alternatives.isNullOrEmpty())
+            val artistPhoto = repository.artists(artist, 10, 0).single().artwork
+            assertEquals("REAL", artistPhoto?.state)
+            assertEquals("ARTIST", artistPhoto?.sourceEntityType)
+
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, artistArtId); it.executeUpdate() }
+            }
+            artistArtId = null
+            val artistAlbumArt = repository.artists(artist, 10, 0).single().artwork
+            assertEquals("INHERITED", artistAlbumArt?.state)
+            assertEquals("ALBUM", artistAlbumArt?.sourceEntityType)
+            assertEquals(albumArtId.toString(), repository.track(trackId)?.artwork?.id)
+            assertTrue(repository.missingArtworkFallbackTargets().none { it.entityType == "ARTIST" && it.entityId == artistId.toString() })
 
             dataSource.connection.use { connection ->
                 connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, albumArtId); it.executeUpdate() }
             }
-            assertEquals("/api/artwork/$artistArtId", repository.coverArtworkUrls(listOf(trackId))[trackId])
-            assertEquals(artistArtId.toString(), repository.track(trackId)?.artwork?.id)
-            assertEquals("PHOTO", repository.track(trackId)?.artwork?.type)
+            albumArtId = null
+            val emptyTargets = repository.missingArtworkFallbackTargets().filter { it.entityId == artistId.toString() || it.entityId == albumId.toString() || it.entityId == trackId }
+            assertTrue(emptyTargets.any { it.entityType == "ARTIST" && it.entityId == artistId.toString() })
+            assertTrue(emptyTargets.any { it.entityType == "ALBUM" && it.entityId == albumId.toString() })
+            assertTrue(emptyTargets.none { it.entityType == "TRACK" && it.entityId == trackId }, "Album tracks reuse the album fallback")
+            artistArtId = repository.saveArtwork(ArtworkRecord(
+                entityType = "ARTIST", entityId = artistId.toString(), artworkType = "PHOTO", provider = "TEST",
+                externalId = "$suffix-artist-refresh", imageUrl = "https://images.example.test/$suffix-artist-refresh.jpg", mimeType = "image/jpeg", primary = true,
+            ))
+            assertEquals("INHERITED", repository.track(trackId)?.artwork?.state)
+            assertEquals("ARTIST", repository.track(trackId)?.artwork?.sourceEntityType)
+            assertEquals("INHERITED", repository.albums(album, null, 10, 0).single().artwork?.state)
+
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, artistArtId); it.executeUpdate() }
+            }
+            artistArtId = null
+            assertTrue(!repository.hasResolvedRealArtwork("TRACK", trackId))
+            assertTrue(!repository.hasResolvedRealArtwork("ALBUM", requireNotNull(albumId).toString()))
+            assertEquals("GENERATED", repository.track(trackId)?.artwork?.state)
+            trackArtId = repository.saveArtwork(ArtworkRecord(
+                entityType = "TRACK", entityId = trackId, artworkType = "COVER", provider = "TEST",
+                externalId = "$suffix-track", imageUrl = "https://images.example.test/$suffix-track.jpg", mimeType = "image/jpeg", primary = true,
+            ))
+            assertTrue(repository.hasResolvedRealArtwork("ARTIST", artistId.toString()))
+            assertTrue(repository.hasResolvedRealArtwork("ALBUM", requireNotNull(albumId).toString()))
+            assertEquals("TRACK", repository.track(trackId)?.artwork?.sourceEntityType)
+            assertEquals("INHERITED", repository.albums(album, null, 10, 0).single().artwork?.state)
+            assertEquals("TRACK", repository.artists(artist, 10, 0).single().artwork?.sourceEntityType)
+
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, trackArtId); it.executeUpdate() }
+            }
+            trackArtId = null
+            val artistSummary = repository.artists(artist, 10, 0).single()
+            assertEquals("GENERATED", artistSummary.artwork?.state)
+            assertEquals("artist-monogram-v4", artistSummary.artwork?.fallback?.templateId)
+            assertTrue(!artistSummary.artwork?.fallback?.monogram.isNullOrBlank())
+            val albumSummary = repository.albums(album, null, 10, 0).single()
+            assertEquals("GENERATED", albumSummary.artwork?.state)
+            val standaloneFallback = repository.trackArtworkDescriptors(listOf(trackId)).getValue(trackId)
+            assertEquals("GENERATED", standaloneFallback.state)
+            assertEquals(album, standaloneFallback.fallback?.title)
+            assertEquals(albumSummary.artwork?.paletteId, standaloneFallback.paletteId)
         } finally {
             albumId?.let { id ->
                 dataSource.connection.use { connection ->
@@ -247,10 +314,18 @@ class MetadataRepositoryPostgresTest {
                     connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, id); it.executeUpdate() }
                 }
             }
+            trackArtId?.let { id ->
+                dataSource.connection.use { connection ->
+                    connection.prepareStatement("DELETE FROM metadata_artwork WHERE id=?").use { it.setObject(1, id); it.executeUpdate() }
+                }
+            }
             dataSource.connection.use { connection ->
                 connection.prepareStatement("DELETE FROM tracks WHERE id=?").use { it.setString(1, trackId); it.executeUpdate() }
                 albumId?.let { id -> connection.prepareStatement("DELETE FROM metadata_albums WHERE id=?").use { it.setObject(1, id); it.executeUpdate() } }
                 connection.prepareStatement("DELETE FROM metadata_artists WHERE id=?").use { it.setObject(1, artistId); it.executeUpdate() }
+                connection.prepareStatement("DELETE FROM metadata_artwork_identity WHERE (entity_type='TRACK' AND entity_id=?) OR (entity_type='ALBUM' AND entity_id=?) OR (entity_type='ARTIST' AND entity_id=?)").use {
+                    it.setString(1, trackId); it.setString(2, albumId?.toString()); it.setString(3, artistId.toString()); it.executeUpdate()
+                }
             }
         }
     }

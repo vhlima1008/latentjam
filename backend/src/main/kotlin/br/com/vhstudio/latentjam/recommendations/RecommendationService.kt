@@ -80,9 +80,11 @@ internal class RecommendationService(
         } ?: return null
         val tracks = set.trackIds.mapNotNull { catalog.findTrack(it) }
         val trackDtos = decorate(tracks, userMusic.favorites(userId))
+        val decoratedById = trackDtos.associateBy(TrackDto::id)
         return RecommendationMixDto(
             id = set.id.toString(), title = set.title, description = set.description,
-            artworkUrl = set.artworkTrackId?.let { id -> catalog.findTrack(id)?.let { it.dto().coverUrl } },
+            artworkUrl = set.artworkTrackId?.let { decoratedById[it]?.coverUrl },
+            artwork = set.artworkTrackId?.let { decoratedById[it]?.artwork },
             trackCount = trackDtos.size, durationMs = tracks.sumOf { it.durationMs ?: 0L }, artistNames = tracks.mapNotNull { it.albumArtist ?: it.artist }.distinct().take(4),
             tracks = trackDtos, personalized = set.personalized,
             generatedAt = set.generatedAt.toString(), refreshAt = set.refreshAt?.toString(), context = set.context,
@@ -395,6 +397,7 @@ internal class RecommendationService(
                     if (tracks.isEmpty()) null else HomeItemDto(
                         id = set.id.toString(), type = "MIX", title = set.title, description = set.description,
                         artworkUrl = set.artworkTrackId?.let { decoratedById[it]?.coverUrl },
+                        artwork = set.artworkTrackId?.let { decoratedById[it]?.artwork },
                         trackIds = tracks.map { it.id }, mixId = set.id.toString(), trackCount = tracks.size,
                         durationMs = set.durationMs, artistNames = set.artistNames, available = true,
                     )
@@ -405,7 +408,7 @@ internal class RecommendationService(
                         val dto = decoratedById[track.id] ?: return@mapNotNull null
                         HomeItemDto(
                             id = track.id, type = "TRACK", title = track.title, description = track.artist,
-                            artworkUrl = dto.coverUrl, track = dto, trackIds = listOf(track.id),
+                            artworkUrl = dto.coverUrl, artwork = dto.artwork, track = dto, trackIds = listOf(track.id),
                             trackCount = 1, durationMs = track.durationMs,
                             artistNames = listOfNotNull(track.albumArtist ?: track.artist), available = track.available,
                         )
@@ -441,7 +444,7 @@ internal class RecommendationService(
                 val trackDto = decoratedById[representative.id]
                 HomeItemDto(
                     id = "artist:${key.hashCode()}", type = "ARTIST", title = representative.albumArtist ?: representative.artist ?: return@mapNotNull null,
-                    description = "${tracks.distinctBy { it.id }.size} faixas recomendadas", artworkUrl = trackDto?.coverUrl,
+                    description = "${tracks.distinctBy { it.id }.size} faixas recomendadas", artworkUrl = trackDto?.coverUrl, artwork = trackDto?.artwork,
                     track = trackDto, trackIds = tracks.distinctBy { it.id }.map { it.id }, artistNames = listOf(representative.albumArtist ?: representative.artist.orEmpty()),
                     artistName = representative.albumArtist ?: representative.artist,
                 )
@@ -460,7 +463,7 @@ internal class RecommendationService(
                 HomeItemDto(
                     id = "album:${representative.id}", type = "ALBUM", title = title,
                     description = representative.albumArtist ?: representative.artist,
-                    artworkUrl = trackDto?.coverUrl, track = trackDto, trackIds = tracks.distinctBy { it.id }.map { it.id },
+                    artworkUrl = trackDto?.coverUrl, artwork = trackDto?.artwork, track = trackDto, trackIds = tracks.distinctBy { it.id }.map { it.id },
                     trackCount = tracks.distinctBy { it.id }.size, artistNames = listOfNotNull(representative.albumArtist ?: representative.artist),
                     albumName = title, artistName = representative.albumArtist ?: representative.artist,
                 )
@@ -477,7 +480,7 @@ internal class RecommendationService(
                 id = "recently-added", type = "RECENTLY_ADDED", title = "Adicionadas recentemente",
                 description = "Faixas que entraram há pouco na biblioteca compartilhada.", personalized = false,
                 items = recentlyAdded.mapNotNull { track -> decoratedById[track.id]?.let { dto -> HomeItemDto(
-                    id = track.id, type = "TRACK", title = track.title, artworkUrl = dto.coverUrl, track = dto,
+                    id = track.id, type = "TRACK", title = track.title, artworkUrl = dto.coverUrl, artwork = dto.artwork, track = dto,
                     trackIds = listOf(track.id), available = track.available,
                 ) } }, generatedAt = Instant.now().toString(), context = "Biblioteca compartilhada.",
             )
@@ -503,10 +506,8 @@ internal class RecommendationService(
 
     private fun decorate(tracks: List<TrackRecord>, favorites: Set<String>): List<TrackDto> {
         val dtos = tracks.map { it.dto(it.id in favorites) }
-        val missing = dtos.filter { it.coverUrl == null }.map { it.id }
-        if (missing.isEmpty()) return dtos
-        val covers = metadata.repository.coverArtworkUrls(missing)
-        return dtos.map { dto -> if (dto.coverUrl == null) dto.copy(coverUrl = covers[dto.id]) else dto }
+        val artwork = metadata.repository.trackArtworkDescriptors(dtos.map(TrackDto::id))
+        return dtos.map { dto -> artwork[dto.id]?.let { dto.copy(coverUrl = it.url, artwork = it) } ?: dto }
     }
 
     private fun libraryFingerprint(library: List<TrackRecord>): String {

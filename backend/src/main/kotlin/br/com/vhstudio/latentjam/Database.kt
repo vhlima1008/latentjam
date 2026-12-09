@@ -42,6 +42,7 @@ internal class Database(config: AppConfig) : AutoCloseable {
                     "V7__personalized_recommendations.sql",
                     "V8__track_catalogued_timestamp.sql",
                     "V9__catalogued_recent_only.sql",
+                    "V10__universal_artwork_resolution.sql",
                 ).forEach { file ->
                     val version = file.substringBefore("__")
                     val installed = connection.prepareStatement("SELECT 1 FROM schema_migrations WHERE version = ?").use {

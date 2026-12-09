@@ -232,31 +232,30 @@ internal class MetadataRepository(
         val search = query?.trim()?.take(200)?.takeIf(String::isNotEmpty)
         val where = if (search != null) { args += "%${escapeLike(MetadataNormalizer.key(search))}%"; "WHERE lower(translate(a.name, 'áàãâäéèêëíìîïóòõôöúùûüçñ', 'aaaaaeeeeiiiiooooouuuucn')) LIKE ? ESCAPE '\\'" } else ""
         val sql = """SELECT a.id, a.name, a.sort_name, a.artist_type, a.musicbrainz_id, a.wikidata_id,
-            count(DISTINCT al.id)::int AS albums, count(DISTINCT ta.track_id)::int AS tracks, a.match_status,
-            artwork.artwork_id, artwork.local_track_id, artwork.artwork_type, artwork.provider, artwork.source_url, artwork.creator, artwork.attribution,
-            artwork.license, artwork.license_url, artwork.mime_type, artwork.width, artwork.height, artwork.storage_allowed, artwork.manual_lock
+            count(DISTINCT al.id)::int AS albums, count(DISTINCT ta.track_id)::int AS tracks, a.match_status
             FROM metadata_artists a
             LEFT JOIN metadata_track_artists ta ON ta.artist_id=a.id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
             LEFT JOIN tracks t ON t.id=ta.track_id AND t.available
             LEFT JOIN metadata_albums al ON al.primary_artist_id=a.id AND EXISTS (
                 SELECT 1 FROM metadata_album_tracks ax JOIN tracks at ON at.id=ax.track_id AND at.available WHERE ax.album_id=al.id
             )
-            $ARTIST_ARTWORK_LATERAL
             ${if (where.isEmpty()) "WHERE t.id IS NOT NULL" else "$where AND t.id IS NOT NULL"}
-            GROUP BY a.id, artwork.artwork_id, artwork.local_track_id, artwork.artwork_type, artwork.provider, artwork.source_url, artwork.creator, artwork.attribution,
-                artwork.license, artwork.license_url, artwork.mime_type, artwork.width, artwork.height, artwork.storage_allowed, artwork.manual_lock
+            GROUP BY a.id
             ORDER BY lower(a.name), a.id LIMIT ? OFFSET ?"""
-        connection.prepareStatement(sql).use { statement ->
+        val base = connection.prepareStatement(sql).use { statement ->
             var i = 1
             args.forEach { statement.setObject(i++, it) }
             statement.setInt(i++, limit.coerceIn(1, 100)); statement.setInt(i, offset.coerceAtLeast(0))
             statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.artistSummary()) } }
         }
+        val artworks = artistArtworkDescriptors(connection, base.map { UUID.fromString(it.id) })
+        ensureArtworkPalettes(connection, base.map { "ARTIST" to it.id })
+        base.map { it.copy(artwork = artworks[it.id]) }
     }
 
     fun artist(id: UUID): ArtistDetailsDto? = dataSource.connection.use { connection ->
         val dto = connection.prepareStatement(
-            """SELECT a.*, (SELECT count(DISTINCT ta.track_id)::int FROM metadata_track_artists ta JOIN tracks t ON t.id=ta.track_id WHERE ta.artist_id=a.id AND t.available) AS local_track_count,
+            """SELECT a.*, (SELECT count(DISTINCT ta.track_id)::int FROM metadata_track_artists ta JOIN tracks t ON t.id=ta.track_id WHERE ta.artist_id=a.id AND t.available) AS local_track_count
                FROM metadata_artists a WHERE a.id = ? AND EXISTS (
                    SELECT 1 FROM metadata_track_artists ta JOIN tracks t ON t.id=ta.track_id AND t.available WHERE ta.artist_id=a.id
                )""",
@@ -264,7 +263,8 @@ internal class MetadataRepository(
         val sourceRows = sources(connection, "ARTIST", id.toString())
         val wikipediaLinks = sourceRows.filter { it.provider == "WIKIPEDIA" && it.field == "article" }
             .mapNotNull { source -> source.sourceUrl?.let { ExternalLinkDto("WIKIPEDIA", it, source.externalId) } }
-        dto.copy(albums = artistAlbums(id, 200, 0), artwork = artistArtwork(connection, id),
+        ensureArtworkPalette(connection, "ARTIST", id.toString())
+        dto.copy(albums = artistAlbums(id, 200, 0), artwork = artistArtworkDescriptors(connection, listOf(id))[id.toString()],
             externalLinks = (dto.externalLinks + wikipediaLinks).distinctBy { it.provider to it.url }, sources = sourceRows)
     }
 
@@ -279,11 +279,12 @@ internal class MetadataRepository(
         where += "EXISTS (SELECT 1 FROM metadata_album_tracks ax JOIN tracks at ON at.id=ax.track_id AND at.available WHERE ax.album_id=a.id)"
         val sql = """SELECT a.id FROM metadata_albums a ${if (where.isEmpty()) "" else "WHERE ${where.joinToString(" AND ")}"}
             ORDER BY coalesce(a.release_date, '' ) DESC, lower(a.title), a.id LIMIT ? OFFSET ?"""
-        connection.prepareStatement(sql).use { statement ->
+        val albumIds = connection.prepareStatement(sql).use { statement ->
             var i = 1; args.forEach { statement.setObject(i++, it) }
             statement.setInt(i++, limit.coerceIn(1, 100)); statement.setInt(i, offset.coerceAtLeast(0))
-            statement.executeQuery().use { rows -> buildList { while (rows.next()) add(albumSummary(connection, rows.getObject(1, UUID::class.java))) } }
+            statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getObject(1, UUID::class.java)) } }
         }
+        albumSummaries(connection, albumIds)
     }
 
     fun album(id: UUID): AlbumDetailsDto? = dataSource.connection.use { connection ->
@@ -294,13 +295,15 @@ internal class MetadataRepository(
             LEFT JOIN metadata_album_tracks at ON at.album_id = a.id LEFT JOIN tracks t ON t.id = at.track_id AND t.available
             WHERE a.id = ? AND EXISTS (SELECT 1 FROM metadata_album_tracks ax JOIN tracks tx ON tx.id=ax.track_id AND tx.available WHERE ax.album_id=a.id)
             GROUP BY a.id, ar.name""").use { it.setObject(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.albumDetailsBase() else null } } ?: return null
-        val localTracks = connection.prepareStatement("""SELECT t.id FROM metadata_album_tracks at JOIN tracks t ON t.id = at.track_id
+        val localTrackIds = connection.prepareStatement("""SELECT t.id FROM metadata_album_tracks at JOIN tracks t ON t.id = at.track_id
             WHERE at.album_id = ? AND t.available ORDER BY at.medium_number NULLS FIRST, at.track_number NULLS LAST, at.position, lower(t.title), t.id""").use {
-            it.setObject(1, id); it.executeQuery().use { rows -> buildList { while (rows.next()) trackDetails(connection, rows.getString(1))?.let(::add) } }
+            it.setObject(1, id); it.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) } }
         }
-        val selectedArtwork = artwork(connection, "ALBUM", id.toString(), "COVER")
+        val localTracks = trackDetailsBatch(connection, localTrackIds)
+        val selectedArtwork = resolvedAlbumArtwork(connection, id)
+        ensureArtworkPalette(connection, "ALBUM", id.toString())
         base.copy(localTracks = localTracks, officialTracks = officialTracks(connection, id), credits = albumCredits(connection, id),
-            artwork = if (selectedArtwork?.selectedManually == true) selectedArtwork else base.artwork ?: selectedArtwork,
+            artwork = selectedArtwork,
             backCover = artwork(connection, "ALBUM", id.toString(), "BACK_COVER"), sources = sources(connection, "ALBUM", id.toString()))
     }
 
@@ -312,62 +315,480 @@ internal class MetadataRepository(
         }
     }
 
-    fun track(id: String): TrackDetailsDto? = dataSource.connection.use { trackDetails(it, id) }
+    fun track(id: String): TrackDetailsDto? = dataSource.connection.use { connection ->
+        val result = trackDetails(connection, id, includeArtwork = false) ?: return@use null
+        result.copy(artwork = trackArtworkDescriptors(connection, listOf(id))[id])
+    }
 
-    /** Resolve missing file covers to artwork for the album linked to those local tracks in one query. */
-    fun coverArtworkUrls(trackIds: Collection<String>): Map<String, String> {
+    /** Resolve artwork for a page of tracks in batches; candidates are ordered before they reach the UI. */
+    fun trackArtworkDescriptors(trackIds: Collection<String>): Map<String, ArtworkDto> {
         val ids = trackIds.asSequence().filter { it.matches(Regex("[a-fA-F0-9]{64}")) }.distinct().toList()
         if (ids.isEmpty()) return emptyMap()
-        return dataSource.connection.use { connection ->
-            buildMap {
+        return dataSource.connection.use { connection -> trackArtworkDescriptors(connection, ids) }
+    }
+
+    private fun trackArtworkDescriptors(connection: Connection, ids: List<String>): Map<String, ArtworkDto> {
+            if (ids.isEmpty()) return emptyMap()
+            ensureArtworkPalettes(connection, ids.map { "TRACK" to it })
+            val resolved = buildMap {
                 ids.chunked(1000).forEach { batch ->
                     val values = connection.createArrayOf("text", batch.toTypedArray())
+                    val refs = linkedMapOf<String, MutableList<ArtworkCandidateRef>>()
                     try {
                         connection.prepareStatement(
-                    """WITH wanted AS (SELECT unnest(?::text[]) AS track_id), candidates AS (
-                        SELECT t.id AS track_id, w.id AS artwork_id, w.manual_lock, w.is_primary, w.fetched_at,
-                               0 AS entity_priority, 0 AS album_priority
-                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available AND NOT t.cover_available
+                    """WITH wanted AS (SELECT unnest(?::text[]) AS track_id), album_links AS (
+                        SELECT d.track_id, d.album_id, 0 AS link_priority FROM metadata_track_details d WHERE d.album_id IS NOT NULL
+                        UNION ALL
+                        SELECT at.track_id, at.album_id, 1 AS link_priority FROM metadata_album_tracks at
+                    ), candidates AS (
+                        SELECT t.id AS track_id, w.id AS artwork_id, NULL::text AS local_track_id, 0 AS priority,
+                               w.manual_lock, w.is_primary, w.fetched_at, coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint AS pixel_area,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END AS shape_delta
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type IN ('PHOTO','COVER')
+                            AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                        UNION ALL
+                        SELECT t.id, NULL::uuid, t.id, 1, FALSE, TRUE, t.updated_at, 0::bigint, 2147483647
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available AND t.cover_available
+                        UNION ALL
+                        SELECT t.id, w.id, NULL::text, 2, w.manual_lock, w.is_primary, w.fetched_at,
+                               coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        JOIN album_links l ON l.track_id=t.id
+                        JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=l.album_id::text AND w.artwork_type='COVER'
+                            AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                        UNION ALL
+                        SELECT t.id, NULL::uuid, cover.id, 2, FALSE, TRUE, cover.updated_at, 0::bigint, 2147483647
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        JOIN album_links l ON l.track_id=t.id
+                        JOIN metadata_album_tracks at ON at.album_id=l.album_id
+                        JOIN tracks cover ON cover.id=at.track_id AND cover.available AND cover.cover_available
+                        UNION ALL
+                        SELECT t.id, w.id, NULL::text, 2, w.manual_lock, w.is_primary, w.fetched_at,
+                               coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        JOIN album_links l ON l.track_id=t.id
+                        JOIN metadata_album_tracks at ON at.album_id=l.album_id
+                        JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=at.track_id AND w.artwork_type IN ('PHOTO','COVER')
+                            AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                        UNION ALL
+                        SELECT t.id, w.id, NULL::text, 3, w.manual_lock, w.is_primary, w.fetched_at,
+                               coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        JOIN album_links l ON l.track_id=t.id
+                        JOIN metadata_albums al ON al.id=l.album_id
+                        JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.artwork_type='PHOTO'
+                            AND (w.entity_id=al.primary_artist_id::text OR EXISTS (
+                                SELECT 1 FROM metadata_album_tracks ax JOIN metadata_track_artists ta ON ta.track_id=ax.track_id
+                                JOIN tracks related ON related.id=ax.track_id AND related.available
+                                WHERE ax.album_id=al.id AND ta.artist_id::text=w.entity_id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                            ))
+                            AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                        UNION ALL
+                        SELECT t.id, w.id, NULL::text, 3, w.manual_lock, w.is_primary, w.fetched_at,
+                               coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        LEFT JOIN metadata_track_details d ON d.track_id=t.id
+                        JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.artwork_type='PHOTO'
+                            AND (w.entity_id=d.artist_id::text OR EXISTS (
+                                SELECT 1 FROM metadata_track_artists ta WHERE ta.track_id=t.id AND ta.artist_id::text=w.entity_id
+                                    AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                            ))
+                            AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                        WHERE NOT EXISTS (SELECT 1 FROM album_links l WHERE l.track_id=t.id)
+                        UNION ALL
+                        SELECT t.id, w.id, NULL::text, 4, w.manual_lock, w.is_primary, w.fetched_at,
+                               coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
+                        JOIN album_links l ON l.track_id=t.id
+                        JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=l.album_id::text AND w.artwork_type='COVER'
+                            AND w.provider='LATENTJAM_FALLBACK'
+                        UNION ALL
+                        SELECT t.id, w.id, NULL::text, 5, w.manual_lock, w.is_primary, w.fetched_at,
+                               coalesce(w.width,0)::bigint * coalesce(w.height,0)::bigint,
+                               CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available
                         JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type='COVER'
-                        UNION ALL
-                        SELECT t.id AS track_id, w.id AS artwork_id, w.manual_lock, w.is_primary, w.fetched_at,
-                               1 AS entity_priority, links.album_priority
-                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available AND NOT t.cover_available
-                        JOIN LATERAL (
-                            SELECT d.album_id, 0 AS album_priority FROM metadata_track_details d
-                                WHERE d.track_id=t.id AND d.album_id IS NOT NULL
-                            UNION ALL
-                            SELECT at.album_id, 1 AS album_priority FROM metadata_album_tracks at
-                                WHERE at.track_id=t.id
-                        ) links ON TRUE
-                        JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=links.album_id::text AND w.artwork_type='COVER'
-                        UNION ALL
-                        SELECT t.id AS track_id, w.id AS artwork_id, w.manual_lock, w.is_primary, w.fetched_at,
-                               2 AS entity_priority, 0 AS album_priority
-                        FROM wanted x JOIN tracks t ON t.id=x.track_id AND t.available AND NOT t.cover_available
-                        JOIN metadata_track_details d ON d.track_id=t.id AND d.artist_id IS NOT NULL
-                        JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.entity_id=d.artist_id::text AND w.artwork_type='PHOTO'
+                            AND w.provider='LATENTJAM_FALLBACK'
+                        WHERE NOT EXISTS (SELECT 1 FROM album_links l WHERE l.track_id=t.id)
+                    ), distinct_candidates AS (
+                        SELECT DISTINCT ON (track_id, coalesce(artwork_id::text, 'local:' || local_track_id)) * FROM candidates
+                        ORDER BY track_id, coalesce(artwork_id::text, 'local:' || local_track_id), priority, manual_lock DESC, is_primary DESC, pixel_area DESC, shape_delta
+                    ), ranked AS (
+                        SELECT *, row_number() OVER (PARTITION BY track_id ORDER BY priority, manual_lock DESC, is_primary DESC,
+                            pixel_area DESC, shape_delta, fetched_at DESC, artwork_id NULLS LAST, local_track_id) AS candidate_number
+                        FROM distinct_candidates
                     )
-                    SELECT DISTINCT ON (track_id) track_id, artwork_id FROM candidates
-                    ORDER BY track_id, manual_lock DESC, entity_priority, album_priority, is_primary DESC, fetched_at DESC, artwork_id""",
+                    SELECT track_id, artwork_id, local_track_id FROM ranked WHERE candidate_number <= 12
+                    ORDER BY track_id, candidate_number""",
                         ).use { statement ->
                             statement.setArray(1, values)
                             statement.executeQuery().use { rows ->
-                                while (rows.next()) put(rows.getString("track_id"), "/api/artwork/${rows.getObject("artwork_id", UUID::class.java)}")
+                                while (rows.next()) refs.getOrPut(rows.getString("track_id"), ::mutableListOf) += ArtworkCandidateRef(
+                                    rows.getObject("artwork_id", UUID::class.java), rows.getString("local_track_id"),
+                                )
                             }
                         }
                     } finally { values.free() }
+                    val resolved = loadArtworkCandidates(connection, refs, "TRACK")
+                    putAll(resolved)
                 }
+            }
+            return completeTrackArtworkDescriptors(connection, ids, resolved)
+    }
+
+    fun coverArtworkUrls(trackIds: Collection<String>): Map<String, String> =
+        trackArtworkDescriptors(trackIds).mapNotNull { (id, artwork) -> artwork.url.takeIf(String::isNotBlank)?.let { id to it } }.toMap()
+
+    private fun completeTrackArtworkDescriptors(
+        connection: Connection,
+        trackIds: List<String>,
+        resolved: Map<String, ArtworkDto>,
+    ): Map<String, ArtworkDto> {
+        if (trackIds.isEmpty()) return resolved
+        val values = connection.createArrayOf("text", trackIds.toTypedArray())
+        data class TrackArtworkContext(val id: String, val title: String, val artist: String?, val albumId: UUID?, val albumTitle: String?, val albumArtist: String?)
+        val contexts = try {
+            connection.prepareStatement("""SELECT t.id,t.title,coalesce(nullif(t.artist,''),ar.name,nullif(t.album_artist,'')) AS artist_name,
+                coalesce(d.album_id,at.album_id) AS artwork_album_id,al.title AS artwork_album_title,
+                coalesce(nullif(al.artist_credit,''),album_artist.name,nullif(t.album_artist,'')) AS artwork_album_artist
+                FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id=t.id
+                LEFT JOIN metadata_artists ar ON ar.id=d.artist_id
+                LEFT JOIN LATERAL (SELECT x.album_id FROM metadata_album_tracks x WHERE x.track_id=t.id ORDER BY x.position LIMIT 1) at ON TRUE
+                LEFT JOIN metadata_albums al ON al.id=coalesce(d.album_id,at.album_id)
+                LEFT JOIN metadata_artists album_artist ON album_artist.id=al.primary_artist_id
+                WHERE t.id=ANY(?::text[]) AND t.available""").use { statement ->
+                statement.setArray(1, values)
+                statement.executeQuery().use { rows -> buildList {
+                    while (rows.next()) add(TrackArtworkContext(rows.getString("id"),rows.getString("title"),rows.getString("artist_name"),
+                        rows.getObject("artwork_album_id", UUID::class.java),rows.getString("artwork_album_title"),rows.getString("artwork_album_artist")))
+                } }
+            }
+        } finally { values.free() }
+        val albumArtwork = albumArtworkDescriptors(connection, contexts.mapNotNull(TrackArtworkContext::albumId).distinct())
+        val palettes = artworkPalettes(connection,"TRACK",contexts.map(TrackArtworkContext::id))
+        val completed = resolved.toMutableMap()
+        contexts.forEach { context ->
+            val palette = palettes[context.id] ?: ensureArtworkPalette(connection,"TRACK",context.id)
+            val fromAlbum = context.albumId?.let { albumArtwork[it.toString()] }
+            val fallback = if (context.albumId != null && !context.albumTitle.isNullOrBlank()) fromAlbum?.fallback
+                else generatedFallback("TRACK",context.id,context.title,context.artist,palette)?.fallback
+            val current = completed[context.id]
+            val resolvedArtwork = if (current != null) {
+                current.copy(fallback=fallback ?: current.fallback)
+            } else if (fromAlbum != null) {
+                resolvedForTarget(fromAlbum,"TRACK",context.id,palette)
+            } else {
+                generatedFallback("TRACK",context.id,context.title,context.artist,palette)
+            }
+            if (resolvedArtwork != null) completed[context.id] = resolvedArtwork
+        }
+        return completed
+    }
+
+    private data class ArtworkCandidateRef(val artworkId: UUID?, val localTrackId: String?)
+
+    private fun loadArtworkCandidates(
+        connection: Connection,
+        refs: Map<String, List<ArtworkCandidateRef>>,
+        targetType: String,
+    ): Map<String, ArtworkDto> {
+        ensureArtworkPalettes(connection, refs.keys.map { targetType to it })
+        val palettes = artworkPalettes(connection, targetType, refs.keys)
+        val stored = storedArtworkRows(connection, refs.values.flatten())
+        return buildMap {
+            refs.forEach { (targetId, orderedRefs) ->
+                val palette = palettes[targetId] ?: ArtworkPalettes.forEntity(targetType, targetId)
+                val candidates = resolveCandidateList(orderedRefs, stored, targetType, targetId, palette)
+                val primary = candidates.firstOrNull() ?: return@forEach
+                put(targetId, primary.copy(alternatives = candidates.drop(1).map { it.asCandidate() }))
             }
         }
     }
 
-    private fun trackDetails(connection: Connection, id: String): TrackDetailsDto? = connection.prepareStatement(
+    private fun artworkPalettes(connection: Connection, entityType: String, entityIds: Collection<String>): Map<String, ArtworkPaletteDto> {
+        if (entityIds.isEmpty()) return emptyMap()
+        val values = connection.createArrayOf("text", entityIds.distinct().toTypedArray())
+        return try {
+            connection.prepareStatement("SELECT entity_id,palette_id FROM metadata_artwork_identity WHERE entity_type=? AND entity_id=ANY(?::text[])").use { statement ->
+                statement.setString(1, entityType.uppercase()); statement.setArray(2, values)
+                statement.executeQuery().use { rows -> buildMap {
+                    while (rows.next()) ArtworkPalettes.get(rows.getString("palette_id"))?.let { put(rows.getString("entity_id"), it) }
+                } }
+            }
+        } finally { values.free() }
+    }
+
+    private fun storedArtworkRows(connection: Connection, refs: Collection<ArtworkCandidateRef>): Map<UUID, ArtworkDto> {
+        val artworkIds = refs.mapNotNull(ArtworkCandidateRef::artworkId).distinct()
+        return if (artworkIds.isEmpty()) emptyMap() else {
+            val values = connection.createArrayOf("uuid", artworkIds.toTypedArray())
+            try {
+                connection.prepareStatement("SELECT * FROM metadata_artwork WHERE id=ANY(?::uuid[])").use { statement ->
+                    statement.setArray(1, values)
+                    statement.executeQuery().use { rows -> buildMap {
+                        while (rows.next()) put(rows.getObject("id", UUID::class.java), rows.artwork())
+                    } }
+                }
+            } finally { values.free() }
+        }
+    }
+
+    private fun resolveCandidateList(
+        refs: List<ArtworkCandidateRef>,
+        stored: Map<UUID, ArtworkDto>,
+        targetType: String,
+        targetId: String,
+        targetPalette: ArtworkPaletteDto,
+    ): List<ArtworkDto> = refs.mapNotNull { ref ->
+        (ref.artworkId?.let(stored::get) ?: ref.localTrackId?.let(::localArtwork))
+            ?.let { resolvedForTarget(it, targetType, targetId, targetPalette) }
+    }.distinctBy(ArtworkDto::id)
+
+    private fun resolvedForTarget(source: ArtworkDto, targetType: String, targetId: String, targetPalette: ArtworkPaletteDto): ArtworkDto {
+        val sourceType = source.sourceEntityType ?: source.entityType ?: targetType
+        val sourceId = source.sourceEntityId ?: source.entityId ?: targetId
+        val inherited = sourceType != targetType || sourceId != targetId
+        val generated = source.generated || source.provider.equals("LATENTJAM_FALLBACK", ignoreCase = true)
+        val palette = if (generated) source.palette ?: targetPalette else targetPalette
+        return source.copy(
+            entityType = targetType,
+            entityId = targetId,
+            representationType = artworkRepresentation(targetType, source.type, generated, inherited),
+            state = if (generated) "GENERATED" else if (inherited) "INHERITED" else "REAL",
+            inherited = inherited,
+            generated = generated,
+            sourceEntityType = sourceType,
+            sourceEntityId = sourceId,
+            paletteId = palette.id,
+            palette = palette,
+            fallback = if (generated) source.fallback?.copy(paletteId = palette.id, palette = palette) else null,
+            alternatives = source.alternatives.map { candidate ->
+                val candidateGenerated = candidate.generated || candidate.state == "GENERATED" || candidate.provider == "LATENTJAM_FALLBACK"
+                if (!inherited || candidateGenerated) candidate else candidate.copy(
+                    state = "INHERITED", inherited = true, representationType = "INHERITED_ARTWORK",
+                )
+            },
+        )
+    }
+
+    private fun ArtworkDto.asCandidate(): ArtworkCandidateDto = ArtworkCandidateDto(
+        id = id, url = url, type = type, provider = provider, state = state,
+        representationType = representationType ?: "INHERITED_ARTWORK",
+        sourceEntityType = sourceEntityType ?: entityType ?: "TRACK",
+        sourceEntityId = sourceEntityId ?: entityId.orEmpty(), inherited = inherited, generated = generated,
+        attribution = attribution, license = license, licenseUrl = licenseUrl,
+        paletteId = paletteId, palette = palette, artworkRevision = artworkRevision, fallback = fallback,
+    )
+
+    private fun ensureArtworkPalette(connection: Connection, entityType: String, entityId: String): ArtworkPaletteDto {
+        val type = entityType.uppercase()
+        require(type in setOf("ARTIST", "ALBUM", "TRACK"))
+        val computed = ArtworkPalettes.forEntity(type, entityId)
+        connection.prepareStatement("INSERT INTO metadata_artwork_identity(entity_type,entity_id,palette_id) VALUES (?,?,?) ON CONFLICT(entity_type,entity_id) DO NOTHING").use {
+            it.setString(1, type); it.setString(2, entityId); it.setString(3, computed.id); it.executeUpdate()
+        }
+        return connection.prepareStatement("SELECT palette_id FROM metadata_artwork_identity WHERE entity_type=? AND entity_id=?").use {
+            it.setString(1, type); it.setString(2, entityId)
+            it.executeQuery().use { rows -> check(rows.next()); requireNotNull(ArtworkPalettes.get(rows.getString(1))) }
+        }
+    }
+
+    private fun resolvedAlbumArtwork(connection: Connection, albumId: UUID): ArtworkDto? =
+        albumArtworkDescriptors(connection, listOf(albumId))[albumId.toString()]
+
+    /** Resolve all albums for a page in bounded SQL batches, without per-card artwork queries. */
+    private fun albumArtworkDescriptors(connection: Connection, albumIds: Collection<UUID>): Map<String, ArtworkDto> {
+        val ids = albumIds.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        ensureArtworkPalettes(connection, ids.map { "ALBUM" to it.toString() })
+        val values = connection.createArrayOf("uuid", ids.toTypedArray())
+        val refs = linkedMapOf<String, MutableList<ArtworkCandidateRef>>()
+        try {
+            connection.prepareStatement(
+                """WITH wanted AS (SELECT unnest(?::uuid[]) AS album_id), candidates AS (
+                    SELECT x.album_id::text AS target_id,w.id AS artwork_id,NULL::text AS local_track_id,0 AS priority,
+                           w.manual_lock,w.is_primary,w.fetched_at,coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint AS pixel_area,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END AS shape_delta
+                    FROM wanted x JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=x.album_id::text
+                        AND w.artwork_type='COVER' AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                    UNION ALL
+                    SELECT x.album_id::text,NULL::uuid,t.id,1,FALSE,TRUE,t.updated_at,0::bigint,2147483647
+                    FROM wanted x JOIN metadata_album_tracks at ON at.album_id=x.album_id
+                    JOIN tracks t ON t.id=at.track_id AND t.available AND t.cover_available
+                    UNION ALL
+                    SELECT x.album_id::text,w.id,NULL::text,2,w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                    FROM wanted x JOIN metadata_album_tracks at ON at.album_id=x.album_id
+                    JOIN tracks t ON t.id=at.track_id AND t.available
+                    JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type IN ('PHOTO','COVER')
+                        AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                    UNION ALL
+                        SELECT x.album_id::text,w.id,NULL::text,3,w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                    FROM wanted x JOIN metadata_albums al ON al.id=x.album_id
+                    JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.artwork_type='PHOTO'
+                        AND (w.entity_id=al.primary_artist_id::text OR EXISTS (
+                            SELECT 1 FROM metadata_album_tracks at JOIN metadata_track_artists ta ON ta.track_id=at.track_id
+                            JOIN tracks t ON t.id=at.track_id AND t.available WHERE at.album_id=al.id
+                                AND ta.artist_id::text=w.entity_id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                        ))
+                        AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                    UNION ALL
+                    SELECT x.album_id::text,w.id,NULL::text,4,w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                    FROM wanted x JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=x.album_id::text
+                        AND w.artwork_type='COVER' AND w.provider='LATENTJAM_FALLBACK'
+                ), unique_candidates AS (
+                    SELECT DISTINCT ON (target_id,coalesce(artwork_id::text,'local:'||local_track_id)) * FROM candidates
+                    ORDER BY target_id,coalesce(artwork_id::text,'local:'||local_track_id),priority,manual_lock DESC,
+                        is_primary DESC,pixel_area DESC,shape_delta,fetched_at DESC
+                ), ranked AS (
+                    SELECT *,row_number() OVER (PARTITION BY target_id ORDER BY priority,manual_lock DESC,is_primary DESC,
+                        pixel_area DESC,shape_delta,fetched_at DESC,artwork_id NULLS LAST,local_track_id) AS candidate_number
+                    FROM unique_candidates
+                ) SELECT target_id,artwork_id,local_track_id FROM ranked WHERE candidate_number<=16 ORDER BY target_id,candidate_number""",
+            ).use { statement ->
+                statement.setArray(1, values)
+                statement.executeQuery().use { rows -> while (rows.next()) {
+                    refs.getOrPut(rows.getString("target_id"), ::mutableListOf) += ArtworkCandidateRef(
+                        rows.getObject("artwork_id", UUID::class.java), rows.getString("local_track_id"),
+                    )
+                } }
+            }
+        } finally { values.free() }
+        val resolved = loadArtworkCandidates(connection, refs, "ALBUM").toMutableMap()
+        if (ids.isNotEmpty()) {
+            val missingValues = connection.createArrayOf("uuid", ids.toTypedArray())
+            val metadata = try {
+                connection.prepareStatement("""SELECT al.id,al.title,coalesce(nullif(al.artist_credit,''),ar.name) AS artist_name
+                    FROM metadata_albums al LEFT JOIN metadata_artists ar ON ar.id=al.primary_artist_id WHERE al.id=ANY(?::uuid[])""").use { statement ->
+                    statement.setArray(1, missingValues)
+                    statement.executeQuery().use { rows -> buildList {
+                        while (rows.next()) add(Triple(rows.getObject("id",UUID::class.java).toString(),rows.getString("title"),rows.getString("artist_name")))
+                    } }
+                }
+            } finally { missingValues.free() }
+            val palettes = artworkPalettes(connection,"ALBUM",metadata.map { it.first })
+            metadata.forEach { (id,title,artist) ->
+                val fallback = generatedFallback("ALBUM",id,title,artist,palettes[id] ?: ArtworkPalettes.forEntity("ALBUM",id))
+                if (fallback != null) resolved[id] = resolved[id]?.copy(fallback=fallback.fallback) ?: fallback
+            }
+        }
+        return resolved
+    }
+
+    /** One finite pass over real album/track/artist images, followed by the album's generated cover. */
+    private fun albumArtworkRefs(connection: Connection, albumId: String): List<ArtworkCandidateRef> {
+        val sql = """WITH candidates AS (
+            SELECT w.id AS artwork_id, NULL::text AS local_track_id, 0 AS priority, w.manual_lock, w.is_primary, w.fetched_at,
+                   coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint AS pixel_area,
+                   CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END AS shape_delta
+            FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=? AND w.artwork_type='COVER' AND w.provider<>'LATENTJAM_FALLBACK'
+            UNION ALL
+            SELECT NULL::uuid, t.id, 1, FALSE, TRUE, t.updated_at, 0::bigint, 2147483647
+            FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available AND t.cover_available
+            WHERE at.album_id=?
+            UNION ALL
+            SELECT w.id, NULL::text, 2, w.manual_lock, w.is_primary, w.fetched_at,
+                   coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                   CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+            FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available
+            JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type='COVER'
+                AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+            WHERE at.album_id=?
+            UNION ALL
+            SELECT w.id, NULL::text, 3, w.manual_lock, w.is_primary, w.fetched_at,
+                   coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                   CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+            FROM metadata_albums al JOIN metadata_artists a ON a.id=al.primary_artist_id OR EXISTS (
+                SELECT 1 FROM metadata_album_tracks at JOIN metadata_track_artists ta ON ta.track_id=at.track_id
+                WHERE at.album_id=al.id AND ta.artist_id=a.id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+            )
+            JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.entity_id=a.id::text AND w.artwork_type='PHOTO'
+                AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+            WHERE al.id::text=?
+            UNION ALL
+            SELECT w.id, NULL::text, 4, w.manual_lock, w.is_primary, w.fetched_at,
+                   coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                   CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+            FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=? AND w.artwork_type='COVER' AND w.provider='LATENTJAM_FALLBACK'
+        ), distinct_candidates AS (
+            SELECT DISTINCT ON (coalesce(artwork_id::text, 'local:'||local_track_id)) * FROM candidates
+            ORDER BY coalesce(artwork_id::text, 'local:'||local_track_id), priority, manual_lock DESC, is_primary DESC, pixel_area DESC, shape_delta
+        ), ranked AS (
+            SELECT *, row_number() OVER (ORDER BY priority, manual_lock DESC, is_primary DESC, pixel_area DESC,
+                shape_delta, fetched_at DESC, artwork_id NULLS LAST, local_track_id) AS candidate_number
+            FROM distinct_candidates
+        )
+        SELECT artwork_id, local_track_id FROM ranked WHERE candidate_number<=16 ORDER BY candidate_number"""
+        return connection.prepareStatement(sql).use { statement ->
+            val uuid = UUID.fromString(albumId)
+            statement.setString(1, albumId)
+            statement.setObject(2, uuid)
+            statement.setObject(3, uuid)
+            statement.setString(4, albumId)
+            statement.setString(5, albumId)
+            statement.executeQuery().use { rows -> buildList {
+                while (rows.next()) add(ArtworkCandidateRef(rows.getObject("artwork_id", UUID::class.java), rows.getString("local_track_id")))
+            } }
+        }
+    }
+
+    private fun trackArtworkRefs(connection: Connection, trackId: String, albumId: UUID?, coverAvailable: Boolean): List<ArtworkCandidateRef> {
+        val refs = mutableListOf<ArtworkCandidateRef>()
+        refs += queryArtworkRefs(connection, """SELECT id AS artwork_id, NULL::text AS local_track_id FROM metadata_artwork
+            WHERE entity_type='TRACK' AND entity_id=? AND artwork_type IN ('PHOTO','COVER')
+                AND (manual_lock OR provider<>'LATENTJAM_FALLBACK') ORDER BY manual_lock DESC,is_primary DESC,
+                coalesce(width,0)::bigint*coalesce(height,0)::bigint DESC,fetched_at DESC,id LIMIT 8""") { it.setString(1, trackId) }
+        if (coverAvailable) refs += ArtworkCandidateRef(null, trackId)
+        if (albumId != null) {
+            refs += albumArtworkRefs(connection, albumId.toString())
+        } else {
+            refs += queryArtworkRefs(connection, """SELECT w.id AS artwork_id,NULL::text AS local_track_id FROM metadata_artwork w
+                WHERE w.entity_type='ARTIST' AND w.artwork_type='PHOTO' AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                  AND (w.entity_id=(SELECT d.artist_id::text FROM metadata_track_details d WHERE d.track_id=?) OR EXISTS (
+                    SELECT 1 FROM metadata_track_artists ta WHERE ta.track_id=? AND ta.artist_id::text=w.entity_id AND ta.role IN ('ARTIST','ALBUM_ARTIST')))
+                ORDER BY w.manual_lock DESC,coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint DESC,w.fetched_at DESC,w.id LIMIT 6""") {
+                it.setString(1, trackId); it.setString(2, trackId)
+            }
+            refs += queryArtworkRefs(connection, """SELECT id AS artwork_id,NULL::text AS local_track_id FROM metadata_artwork
+                WHERE entity_type='TRACK' AND entity_id=? AND artwork_type='COVER' AND provider='LATENTJAM_FALLBACK'
+                ORDER BY manual_lock DESC,is_primary DESC,fetched_at DESC,id LIMIT 1""") { it.setString(1, trackId) }
+        }
+        return refs.distinctBy { it.artworkId?.toString() ?: "local:${it.localTrackId}" }
+    }
+
+    private fun queryArtworkRefs(connection: Connection, sql: String, bind: (java.sql.PreparedStatement) -> Unit): List<ArtworkCandidateRef> =
+        connection.prepareStatement(sql).use { statement ->
+            bind(statement)
+            statement.executeQuery().use { rows -> buildList {
+                while (rows.next()) add(ArtworkCandidateRef(rows.getObject("artwork_id", UUID::class.java), rows.getString("local_track_id")))
+            } }
+        }
+
+    private fun trackDetails(connection: Connection, id: String, includeArtwork: Boolean = true): TrackDetailsDto? = connection.prepareStatement(
         """SELECT t.*, d.*, d.track_id AS detail_track_id, a.name AS resolved_artist, al.title AS resolved_album,
+           coalesce(d.album_id,(SELECT at.album_id FROM metadata_album_tracks at WHERE at.track_id=t.id ORDER BY at.position LIMIT 1)) AS artwork_album_id,
            EXISTS(SELECT 1 FROM smart_vectors v WHERE v.track_id = t.id AND v.index_kind = 'audio') AS has_embedding
            FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id = t.id
            LEFT JOIN metadata_artists a ON a.id = d.artist_id LEFT JOIN metadata_albums al ON al.id = d.album_id WHERE t.id = ?""",
-    ).use { it.setString(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.trackDetails(connection) else null } }
+    ).use { it.setString(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.trackDetails(connection,includeArtwork) else null } }
+
+    private fun trackDetailsBatch(connection: Connection, ids: List<String>): List<TrackDetailsDto> {
+        if (ids.isEmpty()) return emptyList()
+        val base = ids.mapNotNull { trackDetails(connection,it,includeArtwork=false) }
+        val artworks = trackArtworkDescriptors(connection,base.map(TrackDetailsDto::id))
+        return base.map { it.copy(artwork=artworks[it.id]) }
+    }
 
     fun search(query: String, limit: Int, offset: Int): MetadataSearchResponse {
         val normalized = query.trim().take(200)
@@ -380,34 +801,37 @@ internal class MetadataRepository(
     }
 
     fun artistTracks(id: UUID, limit: Int, offset: Int): List<TrackDetailsDto> = dataSource.connection.use { connection ->
-        connection.prepareStatement("""SELECT t.id FROM tracks t
+        val ids = connection.prepareStatement("""SELECT t.id FROM tracks t
             WHERE t.available AND EXISTS (
                 SELECT 1 FROM metadata_track_artists ta WHERE ta.artist_id=? AND ta.track_id=t.id
             )
             ORDER BY lower(t.title), t.id LIMIT ? OFFSET ?""").use {
             it.setObject(1, id); it.setInt(2, limit.coerceIn(1, 200)); it.setInt(3, offset.coerceAtLeast(0))
-            it.executeQuery().use { rows -> buildList { while (rows.next()) trackDetails(connection, rows.getString(1))?.let(::add) } }
+            it.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) } }
         }
+        trackDetailsBatch(connection,ids)
     }
 
     fun artistAlbums(id: UUID, limit: Int, offset: Int): List<AlbumSummaryDto> = dataSource.connection.use { connection ->
-        connection.prepareStatement("""SELECT DISTINCT a.id FROM metadata_albums a
+        val ids = connection.prepareStatement("""SELECT DISTINCT a.id FROM metadata_albums a
             JOIN metadata_album_tracks at ON at.album_id=a.id
             JOIN tracks t ON t.id=at.track_id AND t.available
             LEFT JOIN metadata_track_artists ta ON ta.track_id=at.track_id
             WHERE a.primary_artist_id=? OR ta.artist_id=? ORDER BY a.id LIMIT ? OFFSET ?""").use {
             it.setObject(1, id); it.setObject(2, id); it.setInt(3, limit.coerceIn(1, 200)); it.setInt(4, offset.coerceAtLeast(0))
-            it.executeQuery().use { rows -> buildList { while (rows.next()) add(albumSummary(connection, rows.getObject(1, UUID::class.java))) } }
+            it.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getObject(1, UUID::class.java)) } }
         }
+        albumSummaries(connection, ids)
     }
 
     fun unmatchedTracks(limit: Int, offset: Int): List<TrackDetailsDto> = dataSource.connection.use { connection ->
-        connection.prepareStatement("""SELECT t.id FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id=t.id
+        val ids = connection.prepareStatement("""SELECT t.id FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id=t.id
             WHERE t.available AND coalesce(d.match_status,'UNMATCHED') IN ('UNMATCHED','FAILED','NEEDS_REVIEW')
             ORDER BY coalesce(d.match_status,'UNMATCHED'), lower(t.title), t.id LIMIT ? OFFSET ?""").use {
             it.setInt(1, limit.coerceIn(1, 200)); it.setInt(2, offset.coerceAtLeast(0))
-            it.executeQuery().use { rows -> buildList { while (rows.next()) trackDetails(connection, rows.getString(1))?.let(::add) } }
+            it.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) } }
         }
+        trackDetailsBatch(connection,ids)
     }
 
     fun artistIdForIdentity(identityKey: String): UUID? = dataSource.connection.use { artistIdForKey(it, identityKey) }
@@ -458,16 +882,165 @@ internal class MetadataRepository(
         connection.prepareStatement("SELECT * FROM metadata_artwork WHERE id = ?").use { it.setObject(1, id); it.executeQuery().use { rows -> if (rows.next()) rows.artwork() else null } }
     }
 
-    private fun artistArtwork(connection: Connection, artistId: UUID): ArtworkDto? = connection.prepareStatement(
-        """SELECT artwork.artwork_id, artwork.local_track_id, artwork.artwork_type, artwork.provider, artwork.source_url,
-            artwork.creator, artwork.attribution, artwork.license, artwork.license_url, artwork.mime_type, artwork.width,
-            artwork.height, artwork.storage_allowed, artwork.manual_lock
-            FROM metadata_artists a
-            $ARTIST_ARTWORK_LATERAL
-            WHERE a.id = ?""",
-    ).use { statement ->
-        statement.setObject(1, artistId)
-        statement.executeQuery().use { rows -> if (rows.next()) rows.artistArtwork() else null }
+    fun ensureArtworkPalette(entityType: String, entityId: String): ArtworkPaletteDto {
+        val type = entityType.uppercase()
+        require(type in setOf("ARTIST", "ALBUM", "TRACK"))
+        val computed = ArtworkPalettes.forEntity(type, entityId)
+        return dataSource.connection.use { connection ->
+            connection.prepareStatement("INSERT INTO metadata_artwork_identity(entity_type,entity_id,palette_id) VALUES (?,?,?) ON CONFLICT(entity_type,entity_id) DO NOTHING").use {
+                it.setString(1, type); it.setString(2, entityId); it.setString(3, computed.id); it.executeUpdate()
+            }
+            connection.prepareStatement("SELECT palette_id FROM metadata_artwork_identity WHERE entity_type=? AND entity_id=?").use {
+                it.setString(1, type); it.setString(2, entityId)
+                it.executeQuery().use { rows -> check(rows.next()); requireNotNull(ArtworkPalettes.get(rows.getString(1))) }
+            }
+        }
+    }
+
+    /** Returns true when the normal resolver finds a real image for this entity or its relations. */
+    fun hasResolvedRealArtwork(entityType: String, entityId: String): Boolean = dataSource.connection.use { connection ->
+        val resolved = when (entityType.uppercase()) {
+            "ARTIST" -> artistArtworkDescriptors(connection, listOf(UUID.fromString(entityId)))[entityId]
+            "ALBUM" -> albumArtworkDescriptors(connection, listOf(UUID.fromString(entityId)))[entityId]
+            "TRACK" -> trackArtworkDescriptors(connection, listOf(entityId))[entityId]
+            else -> null
+        }
+        resolved != null && resolved.state != "GENERATED"
+    }
+
+    /** Tracks on an album share its generated fallback instead of storing a duplicate per track. */
+    fun trackHasAlbum(trackId: String): Boolean = dataSource.connection.use { connection ->
+        connection.prepareStatement("""SELECT EXISTS(
+            SELECT 1 FROM metadata_track_details d WHERE d.track_id=? AND d.album_id IS NOT NULL
+            UNION ALL SELECT 1 FROM metadata_album_tracks at WHERE at.track_id=?
+        )""").use {
+            it.setString(1, trackId); it.setString(2, trackId)
+            it.executeQuery().use { rows -> rows.next() && rows.getBoolean(1) }
+        }
+    }
+
+    fun ensureArtworkPalettes(entities: Collection<Pair<String, String>>) = dataSource.connection.use { connection ->
+        ensureArtworkPalettes(connection, entities)
+    }
+
+    private fun ensureArtworkPalettes(connection: Connection, entities: Collection<Pair<String, String>>) {
+        val unique = entities.map { it.first.uppercase() to it.second }.distinct()
+            .filter { it.first in setOf("ARTIST", "ALBUM", "TRACK") }
+        if (unique.isEmpty()) return
+        connection.prepareStatement("INSERT INTO metadata_artwork_identity(entity_type,entity_id,palette_id) VALUES (?,?,?) ON CONFLICT(entity_type,entity_id) DO NOTHING").use { statement ->
+            unique.forEach { (type, id) ->
+                statement.setString(1, type); statement.setString(2, id); statement.setString(3, ArtworkPalettes.forEntity(type, id).id); statement.addBatch()
+            }
+            statement.executeBatch()
+        }
+    }
+
+    /** Resolve photos first, then real discography art, and finally the artist's generated avatar. */
+    private fun artistArtworkDescriptors(connection: Connection, artistIds: Collection<UUID>): Map<String, ArtworkDto> {
+        val ids = artistIds.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        ensureArtworkPalettes(connection, ids.map { "ARTIST" to it.toString() })
+        val values = connection.createArrayOf("uuid", ids.toTypedArray())
+        val refs = linkedMapOf<String, MutableList<ArtworkCandidateRef>>()
+        try {
+            connection.prepareStatement(
+                """WITH wanted AS (SELECT unnest(?::uuid[]) AS artist_id), candidates AS (
+                    SELECT x.artist_id::text AS target_id,w.id AS artwork_id,NULL::text AS local_track_id,0 AS priority,
+                           w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint AS pixel_area,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END AS shape_delta
+                    FROM wanted x JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.entity_id=x.artist_id::text
+                        AND w.artwork_type='PHOTO' AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                    UNION ALL
+                    SELECT x.artist_id::text,w.id,NULL::text,1,w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                    FROM wanted x JOIN metadata_albums al ON al.primary_artist_id=x.artist_id OR EXISTS (
+                        SELECT 1 FROM metadata_album_tracks ax JOIN metadata_track_artists ta ON ta.track_id=ax.track_id
+                        JOIN tracks at ON at.id=ax.track_id AND at.available
+                        WHERE ax.album_id=al.id AND ta.artist_id=x.artist_id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                    )
+                    JOIN metadata_artwork w ON w.entity_type='ALBUM' AND w.entity_id=al.id::text AND w.artwork_type='COVER'
+                        AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                    WHERE EXISTS(SELECT 1 FROM metadata_album_tracks ax JOIN tracks at ON at.id=ax.track_id AND at.available WHERE ax.album_id=al.id)
+                    UNION ALL
+                    SELECT x.artist_id::text,w.id,NULL::text,2,w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                    FROM wanted x JOIN metadata_track_artists ta ON ta.artist_id=x.artist_id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                    JOIN tracks t ON t.id=ta.track_id AND t.available
+                    JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type IN ('PHOTO','COVER')
+                        AND (w.manual_lock OR w.provider<>'LATENTJAM_FALLBACK')
+                    UNION ALL
+                    SELECT x.artist_id::text,NULL::uuid,t.id,3,FALSE,TRUE,t.updated_at,0::bigint,2147483647
+                    FROM wanted x JOIN metadata_track_artists ta ON ta.artist_id=x.artist_id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                    JOIN tracks t ON t.id=ta.track_id AND t.available AND t.cover_available
+                    UNION ALL
+                    SELECT x.artist_id::text,w.id,NULL::text,4,w.manual_lock,w.is_primary,w.fetched_at,
+                           coalesce(w.width,0)::bigint*coalesce(w.height,0)::bigint,
+                           CASE WHEN w.width IS NULL OR w.height IS NULL THEN 2147483647 ELSE abs(w.width-w.height) END
+                    FROM wanted x JOIN metadata_artwork w ON w.entity_type='ARTIST' AND w.entity_id=x.artist_id::text
+                        AND w.provider='LATENTJAM_FALLBACK' AND w.artwork_type IN ('AVATAR','PHOTO','COVER')
+                ), unique_candidates AS (
+                    SELECT DISTINCT ON (target_id,coalesce(artwork_id::text,'local:'||local_track_id)) * FROM candidates
+                    ORDER BY target_id,coalesce(artwork_id::text,'local:'||local_track_id),priority,manual_lock DESC,
+                        is_primary DESC,pixel_area DESC,shape_delta,fetched_at DESC
+                ), ranked AS (
+                    SELECT *,row_number() OVER (PARTITION BY target_id ORDER BY priority,manual_lock DESC,is_primary DESC,
+                        pixel_area DESC,shape_delta,fetched_at DESC,artwork_id NULLS LAST,local_track_id) AS candidate_number
+                    FROM unique_candidates
+                ) SELECT target_id,artwork_id,local_track_id FROM ranked WHERE candidate_number<=12 ORDER BY target_id,candidate_number""",
+            ).use { statement ->
+                statement.setArray(1, values)
+                statement.executeQuery().use { rows -> while (rows.next()) {
+                    refs.getOrPut(rows.getString("target_id"), ::mutableListOf) += ArtworkCandidateRef(
+                        rows.getObject("artwork_id", UUID::class.java), rows.getString("local_track_id"),
+                    )
+                } }
+            }
+        } finally { values.free() }
+        val resolved = loadArtworkCandidates(connection, refs, "ARTIST").toMutableMap()
+        if (ids.isNotEmpty()) {
+            val missingValues = connection.createArrayOf("uuid", ids.toTypedArray())
+            val metadata = try {
+                connection.prepareStatement("SELECT id,name FROM metadata_artists WHERE id=ANY(?::uuid[])").use { statement ->
+                    statement.setArray(1, missingValues)
+                    statement.executeQuery().use { rows -> buildList {
+                        while (rows.next()) add(rows.getObject("id",UUID::class.java).toString() to rows.getString("name"))
+                    } }
+                }
+            } finally { missingValues.free() }
+            val palettes = artworkPalettes(connection,"ARTIST",metadata.map { it.first })
+            metadata.forEach { (id,name) ->
+                val fallback = generatedFallback("ARTIST",id,name,null,palettes[id] ?: ArtworkPalettes.forEntity("ARTIST",id))
+                if (fallback != null) resolved[id] = resolved[id]?.copy(fallback=fallback.fallback) ?: fallback
+            }
+        }
+        return resolved
+    }
+
+    private fun generatedFallback(
+        entityType: String,
+        entityId: String,
+        title: String,
+        subtitle: String?,
+        palette: ArtworkPaletteDto,
+        sourceEntityType: String = entityType,
+        sourceEntityId: String = entityId,
+    ): ArtworkDto? {
+        val safeTitle = MetadataNormalizer.display(title) ?: return null
+        val artist = MetadataNormalizer.display(subtitle)
+        val template = if (entityType == "ARTIST") "artist-monogram-v4" else "release-cover-v4"
+        val fallback = ArtworkFallbackDto(safeTitle,artist,template,palette.id,palette,
+            monogram=if (entityType == "ARTIST") ArtworkPalettes.initials(safeTitle) else null)
+        return ArtworkDto(
+            id="fallback:$sourceEntityType:$sourceEntityId",url="",type=if (entityType == "ARTIST") "AVATAR" else "COVER",
+            provider="LATENTJAM_FALLBACK",storageAllowed=true,entityType=entityType,entityId=entityId,
+            representationType=if (entityType == "ARTIST") "GENERATED_ARTIST" else "GENERATED_ALBUM",
+            state="GENERATED",inherited=sourceEntityType!=entityType || sourceEntityId!=entityId,generated=true,
+            sourceEntityType=sourceEntityType,sourceEntityId=sourceEntityId,paletteId=palette.id,palette=palette,
+            templateId=template,artworkRevision=1,fallback=fallback,
+        )
     }
 
     private fun artwork(connection: Connection, id: UUID): ArtworkDto? = connection.prepareStatement("SELECT * FROM metadata_artwork WHERE id=?").use {
@@ -514,9 +1087,31 @@ internal class MetadataRepository(
                 FROM metadata_artists a
                 WHERE EXISTS (SELECT 1 FROM metadata_track_artists ta JOIN tracks t ON t.id=ta.track_id AND t.available WHERE ta.artist_id=a.id)
                   AND NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ARTIST' AND w.entity_id=a.id::text AND w.artwork_type='PHOTO')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM metadata_albums al
+                      WHERE (al.primary_artist_id=a.id OR EXISTS (
+                          SELECT 1 FROM metadata_album_tracks ax JOIN metadata_track_artists ta ON ta.track_id=ax.track_id
+                          JOIN tracks t ON t.id=ax.track_id AND t.available
+                          WHERE ax.album_id=al.id AND ta.artist_id=a.id AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                      )) AND EXISTS (SELECT 1 FROM metadata_album_tracks ax JOIN tracks t ON t.id=ax.track_id AND t.available WHERE ax.album_id=al.id)
+                      AND (
+                          EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=al.id::text AND w.artwork_type='COVER' AND w.provider<>'LATENTJAM_FALLBACK')
+                          OR EXISTS (SELECT 1 FROM metadata_album_tracks ax JOIN tracks t ON t.id=ax.track_id AND t.available AND t.cover_available WHERE ax.album_id=al.id)
+                          OR EXISTS (SELECT 1 FROM metadata_album_tracks ax JOIN tracks t ON t.id=ax.track_id AND t.available
+                              JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type IN ('PHOTO','COVER') AND w.provider<>'LATENTJAM_FALLBACK'
+                              WHERE ax.album_id=al.id)
+                      )
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM metadata_track_artists ta JOIN tracks t ON t.id=ta.track_id AND t.available
+                      WHERE ta.artist_id=a.id AND ta.role IN ('ARTIST','ALBUM_ARTIST') AND (
+                          t.cover_available OR EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='TRACK' AND w.entity_id=t.id
+                              AND w.artwork_type IN ('PHOTO','COVER') AND w.provider<>'LATENTJAM_FALLBACK')
+                      )
+                  )
                   AND (NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ARTIST' AND w.entity_id=a.id::text AND w.artwork_type='AVATAR')
                        OR EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ARTIST' AND w.entity_id=a.id::text AND w.artwork_type='AVATAR'
-                           AND w.provider='LATENTJAM_FALLBACK' AND w.external_id NOT LIKE 'v3-%'))""",
+                           AND w.provider='LATENTJAM_FALLBACK' AND w.external_id NOT LIKE 'v4-%'))""",
             """SELECT 'ALBUM' AS entity_type,a.id::text AS entity_id,'COVER' AS artwork_type,a.title,
                     coalesce(nullif(a.artist_credit,''), ar.name,
                         (SELECT nullif(t.album_artist,'') FROM metadata_album_tracks ax JOIN tracks t ON t.id=ax.track_id AND t.available WHERE ax.album_id=a.id ORDER BY ax.position,t.id LIMIT 1),
@@ -525,17 +1120,31 @@ internal class MetadataRepository(
                 WHERE EXISTS (SELECT 1 FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available WHERE at.album_id=a.id)
                   AND NOT EXISTS (SELECT 1 FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available AND t.cover_available WHERE at.album_id=a.id)
                   AND NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=a.id::text AND w.artwork_type='COVER' AND w.provider<>'LATENTJAM_FALLBACK')
+                  AND NOT EXISTS (SELECT 1 FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available
+                      JOIN metadata_artwork w ON w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type IN ('PHOTO','COVER')
+                          AND w.provider<>'LATENTJAM_FALLBACK' WHERE at.album_id=a.id)
+                  AND NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ARTIST' AND w.artwork_type='PHOTO'
+                      AND w.provider<>'LATENTJAM_FALLBACK' AND (w.entity_id=a.primary_artist_id::text OR EXISTS (
+                          SELECT 1 FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available
+                          JOIN metadata_track_artists ta ON ta.track_id=t.id AND ta.artist_id::text=w.entity_id
+                              AND ta.role IN ('ARTIST','ALBUM_ARTIST') WHERE at.album_id=a.id
+                      )))
                   AND (NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=a.id::text AND w.artwork_type='COVER')
                        OR EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=a.id::text AND w.artwork_type='COVER'
-                           AND w.provider='LATENTJAM_FALLBACK' AND w.external_id NOT LIKE 'v2-%'))""",
+                           AND w.provider='LATENTJAM_FALLBACK' AND w.external_id NOT LIKE 'v4-%'))""",
             """SELECT 'TRACK' AS entity_type,t.id AS entity_id,'COVER' AS artwork_type,t.title,coalesce(nullif(t.artist,''),nullif(t.album_artist,'')) AS subtitle
                 FROM tracks t LEFT JOIN metadata_track_details d ON d.track_id=t.id
                 WHERE t.available AND NOT t.cover_available AND d.album_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM metadata_album_tracks at WHERE at.track_id=t.id)
                   AND NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type='COVER' AND w.provider<>'LATENTJAM_FALLBACK')
+                  AND NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='ARTIST' AND w.artwork_type='PHOTO'
+                      AND w.provider<>'LATENTJAM_FALLBACK' AND (w.entity_id=d.artist_id::text OR EXISTS (
+                          SELECT 1 FROM metadata_track_artists ta WHERE ta.track_id=t.id AND ta.artist_id::text=w.entity_id
+                              AND ta.role IN ('ARTIST','ALBUM_ARTIST')
+                      )))
                   AND (NOT EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type='COVER')
                        OR EXISTS (SELECT 1 FROM metadata_artwork w WHERE w.entity_type='TRACK' AND w.entity_id=t.id AND w.artwork_type='COVER'
-                           AND w.provider='LATENTJAM_FALLBACK' AND w.external_id NOT LIKE 'v2-%'))""",
+                           AND w.provider='LATENTJAM_FALLBACK' AND w.external_id NOT LIKE 'v4-%'))""",
         )
         queries.forEach { sql ->
             connection.prepareStatement(sql).use { statement ->
@@ -927,17 +1536,29 @@ internal class MetadataRepository(
     fun saveArtwork(artwork: ArtworkRecord): UUID = dataSource.connection.use { connection ->
         val id = stableId("artwork:${artwork.entityType}:${artwork.entityId}:${artwork.artworkType}:${artwork.provider}:${artwork.externalId.orEmpty()}")
         connection.prepareStatement("""INSERT INTO metadata_artwork(id, entity_type, entity_id, artwork_type, provider, external_id, source_url, image_url,
-            cache_path, mime_type, width, height, sha256, creator, attribution, license, license_url, storage_allowed, is_primary, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(entity_type, entity_id, artwork_type, provider, external_id) DO UPDATE SET
+            cache_path, mime_type, width, height, sha256, creator, attribution, license, license_url, storage_allowed, is_primary, expires_at,
+            palette_id, fallback_title, fallback_subtitle, template_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(entity_type, entity_id, artwork_type, provider, external_id) DO UPDATE SET
+            revision=metadata_artwork.revision + CASE WHEN
+                metadata_artwork.source_url IS DISTINCT FROM EXCLUDED.source_url OR metadata_artwork.image_url IS DISTINCT FROM EXCLUDED.image_url OR
+                metadata_artwork.cache_path IS DISTINCT FROM EXCLUDED.cache_path OR metadata_artwork.mime_type IS DISTINCT FROM EXCLUDED.mime_type OR
+                metadata_artwork.width IS DISTINCT FROM EXCLUDED.width OR metadata_artwork.height IS DISTINCT FROM EXCLUDED.height OR
+                metadata_artwork.sha256 IS DISTINCT FROM EXCLUDED.sha256 OR metadata_artwork.fallback_title IS DISTINCT FROM EXCLUDED.fallback_title OR
+                metadata_artwork.fallback_subtitle IS DISTINCT FROM EXCLUDED.fallback_subtitle OR metadata_artwork.template_id IS DISTINCT FROM EXCLUDED.template_id OR
+                metadata_artwork.is_primary IS DISTINCT FROM EXCLUDED.is_primary THEN 1 ELSE 0 END,
             source_url=EXCLUDED.source_url, image_url=EXCLUDED.image_url, cache_path=coalesce(EXCLUDED.cache_path, metadata_artwork.cache_path), mime_type=coalesce(EXCLUDED.mime_type, metadata_artwork.mime_type),
             width=coalesce(EXCLUDED.width, metadata_artwork.width), height=coalesce(EXCLUDED.height, metadata_artwork.height), sha256=coalesce(EXCLUDED.sha256, metadata_artwork.sha256),
             creator=coalesce(EXCLUDED.creator, metadata_artwork.creator), attribution=coalesce(EXCLUDED.attribution, metadata_artwork.attribution), license=coalesce(EXCLUDED.license, metadata_artwork.license),
-            license_url=coalesce(EXCLUDED.license_url, metadata_artwork.license_url), storage_allowed=EXCLUDED.storage_allowed, is_primary=EXCLUDED.is_primary, fetched_at=now(), expires_at=EXCLUDED.expires_at""").use {
+            license_url=coalesce(EXCLUDED.license_url, metadata_artwork.license_url), storage_allowed=EXCLUDED.storage_allowed, is_primary=EXCLUDED.is_primary,
+            palette_id=coalesce(EXCLUDED.palette_id, metadata_artwork.palette_id), fallback_title=coalesce(EXCLUDED.fallback_title, metadata_artwork.fallback_title),
+            fallback_subtitle=coalesce(EXCLUDED.fallback_subtitle, metadata_artwork.fallback_subtitle), template_id=coalesce(EXCLUDED.template_id, metadata_artwork.template_id),
+            fetched_at=now(), expires_at=EXCLUDED.expires_at""").use {
             it.setObject(1, id); it.setString(2, artwork.entityType); it.setString(3, artwork.entityId); it.setString(4, artwork.artworkType); it.setString(5, artwork.provider)
             it.setString(6, artwork.externalId); it.setString(7, artwork.sourceUrl); it.setString(8, artwork.imageUrl); it.setString(9, artwork.cachePath); it.setString(10, artwork.mimeType)
             it.setObject(11, artwork.width); it.setObject(12, artwork.height); it.setString(13, artwork.sha256); it.setString(14, artwork.creator); it.setString(15, artwork.attribution)
             it.setString(16, artwork.license); it.setString(17, artwork.licenseUrl); it.setBoolean(18, artwork.storageAllowed); it.setBoolean(19, artwork.primary)
-            it.setObject(20, artwork.expiresAt?.let(java.sql.Timestamp::from)); it.executeUpdate()
+            it.setObject(20, artwork.expiresAt?.let(java.sql.Timestamp::from)); it.setString(21, artwork.paletteId ?: ArtworkPalettes.forEntity(artwork.entityType, artwork.entityId).id)
+            it.setString(22, artwork.fallbackTitle); it.setString(23, artwork.fallbackSubtitle); it.setString(24, artwork.templateId); it.executeUpdate()
         }
         id
     }
@@ -953,23 +1574,41 @@ internal class MetadataRepository(
         }
     }
 
-    private fun albumSummary(connection: Connection, id: UUID): AlbumSummaryDto = connection.prepareStatement(
-        """SELECT a.*, ar.name AS artist_name, (SELECT count(*)::int FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.album_id=a.id AND t.available) AS local_count,
-            artwork.id AS artwork_id, artwork.artwork_type, artwork.provider, artwork.source_url, artwork.creator, artwork.attribution, artwork.license, artwork.license_url,
-            artwork.mime_type, artwork.width, artwork.height, artwork.storage_allowed, artwork.manual_lock, (SELECT t.id FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.album_id=a.id AND t.available AND t.cover_available ORDER BY x.position, t.id LIMIT 1) AS cover_track_id
-            FROM metadata_albums a LEFT JOIN metadata_artists ar ON ar.id=a.primary_artist_id
-            LEFT JOIN LATERAL (SELECT * FROM metadata_artwork w WHERE w.entity_type='ALBUM' AND w.entity_id=a.id::text AND w.artwork_type='COVER' ORDER BY w.manual_lock DESC, w.is_primary DESC, w.fetched_at DESC LIMIT 1) artwork ON TRUE WHERE a.id=?""",
-    ).use { it.setObject(1, id); it.executeQuery().use { rows -> check(rows.next()); rows.albumSummary() } }
+    private fun albumSummary(connection: Connection, id: UUID): AlbumSummaryDto =
+        albumSummaries(connection, listOf(id)).single()
 
-    private fun ResultSet.artistSummary(): ArtistSummaryDto {
-        val art = artistArtwork()
-        return ArtistSummaryDto(getObject("id", UUID::class.java).toString(), getString("name"), getString("sort_name"), getString("artist_type"),
-            getString("musicbrainz_id"), getString("wikidata_id"), art, getInt("albums"), getInt("tracks"), getString("match_status"))
+    private fun albumSummaries(connection: Connection, albumIds: Collection<UUID>): List<AlbumSummaryDto> {
+        val ids = albumIds.distinct()
+        if (ids.isEmpty()) return emptyList()
+        val values = connection.createArrayOf("uuid", ids.toTypedArray())
+        val base = try {
+            connection.prepareStatement("""SELECT a.id,a.title,a.primary_artist_id,ar.name AS artist_name,a.release_type,a.release_date,
+                a.release_mbid,a.release_group_mbid,a.official_track_count,a.match_status,
+                (SELECT count(*)::int FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id AND t.available WHERE x.album_id=a.id) AS local_count
+                FROM metadata_albums a LEFT JOIN metadata_artists ar ON ar.id=a.primary_artist_id
+                WHERE a.id=ANY(?::uuid[]) AND EXISTS(SELECT 1 FROM metadata_album_tracks x JOIN tracks t ON t.id=x.track_id AND t.available WHERE x.album_id=a.id)
+                ORDER BY coalesce(a.release_date,'' ) DESC,lower(a.title),a.id""").use { statement ->
+                statement.setArray(1, values)
+                statement.executeQuery().use { rows -> buildList {
+                    while (rows.next()) add(AlbumSummaryDto(
+                        id=rows.getObject("id", UUID::class.java).toString(), title=rows.getString("title"),
+                        artistId=rows.getObject("primary_artist_id", UUID::class.java)?.toString(), artistName=rows.getString("artist_name"),
+                        releaseType=rows.getString("release_type"), releaseDate=rows.getString("release_date"), year=MetadataNormalizer.year(rows.getString("release_date")),
+                        musicbrainzReleaseId=rows.getString("release_mbid"), musicbrainzReleaseGroupId=rows.getString("release_group_mbid"),
+                        localTrackCount=rows.getInt("local_count"), officialTrackCount=rows.getObject("official_track_count")?.let { rows.getInt("official_track_count") },
+                        metadataStatus=rows.getString("match_status"),
+                    ))
+                } }
+            }
+        } finally { values.free() }
+        val artworks = albumArtworkDescriptors(connection, base.map { UUID.fromString(it.id) })
+        return base.map { it.copy(artwork=artworks[it.id]) }
     }
 
-    private fun ResultSet.artistArtwork(): ArtworkDto? {
-        val artworkId = getObject("artwork_id", UUID::class.java)
-        return if (artworkId != null) artwork("artwork_id") else getString("local_track_id")?.let(::localArtwork)
+    private fun ResultSet.artistSummary(): ArtistSummaryDto {
+        val id = getObject("id", UUID::class.java)
+        return ArtistSummaryDto(id.toString(), getString("name"), getString("sort_name"), getString("artist_type"),
+            getString("musicbrainz_id"), getString("wikidata_id"), null, getInt("albums"), getInt("tracks"), getString("match_status"))
     }
 
     private fun ResultSet.artistDetailsBase(): ArtistDetailsDto {
@@ -989,17 +1628,6 @@ internal class MetadataRepository(
 
     private fun artworkForRow(rows: ResultSet): ArtworkDto? = rows.getString("cover_track_id")?.let(::localArtwork)
 
-    private fun ResultSet.albumSummary(): AlbumSummaryDto {
-        val id = getObject("id", UUID::class.java)
-        val artId = getObject("artwork_id", UUID::class.java)
-        val externalArtwork = if (artId != null) artwork("artwork_id") else null
-        val artwork = if (externalArtwork?.selectedManually == true) externalArtwork else getString("cover_track_id")?.let(::localArtwork) ?: externalArtwork
-        val date = getString("release_date")
-        return AlbumSummaryDto(id.toString(), getString("title"), getObject("primary_artist_id", UUID::class.java)?.toString(), getString("artist_name"),
-            getString("release_type"), date, MetadataNormalizer.year(date), getString("release_mbid"), getString("release_group_mbid"), artwork,
-            getInt("local_count"), getObject("official_track_count")?.let { getInt("official_track_count") }, getString("match_status"))
-    }
-
     private fun ResultSet.albumDetailsBase(): AlbumDetailsDto {
         val id = getObject("id", UUID::class.java)
         val date = getString("release_date")
@@ -1011,18 +1639,15 @@ internal class MetadataRepository(
             getTimestamp("updated_at")?.toInstant()?.toString() ?: Instant.EPOCH.toString())
     }
 
-    private fun ResultSet.trackDetails(connection: Connection): TrackDetailsDto {
+    private fun ResultSet.trackDetails(connection: Connection, includeArtwork: Boolean = true): TrackDetailsDto {
         val id = getString("id")
         val local = runCatching { json.decodeFromString(LocalTrackMetadata.serializer(), getString("local_metadata")) }.getOrDefault(LocalTrackMetadata())
         val available = getBoolean("available")
         val artist = getString("artist") ?: getString("resolved_artist")
         val album = getString("resolved_album") ?: getString("album")
         val hasArtwork = getBoolean("cover_available")
-        val albumId = getObject("album_id", UUID::class.java)
-        val artwork = artworkForTrack(connection, id)
-            ?: (if (hasArtwork && available) localArtwork(id) else null)
-            ?: albumId?.let { artwork(connection, "ALBUM", it.toString(), "COVER") }
-            ?: getObject("artist_id", UUID::class.java)?.let { artwork(connection, "ARTIST", it.toString(), "PHOTO") }
+        val albumId = getObject("artwork_album_id", UUID::class.java)
+        val artwork = if (includeArtwork) loadArtworkCandidates(connection, mapOf(id to trackArtworkRefs(connection, id, albumId, hasArtwork && available)), "TRACK")[id] else null
         return TrackDetailsDto(id, getString("title"), artist, album, getString("album_artist"),
             (strings("genres") + listOfNotNull(getString("genre"))).distinctBy(MetadataNormalizer::key),
             if (getString("composers") == null) local.composer else strings("composers"), getString("release_date") ?: local.releaseDate,
@@ -1043,15 +1668,56 @@ internal class MetadataRepository(
 
     private fun ResultSet.artwork(idColumn: String = "id"): ArtworkDto {
         val id = getObject(idColumn, UUID::class.java)
-        return ArtworkDto(id.toString(), "/api/artwork/$id", getString("artwork_type"), getString("provider"), getString("source_url"),
-            getString("creator"), getString("attribution"), getString("license"), getString("license_url"), getString("mime_type"),
-            getObject("width")?.let { getInt("width") }, getObject("height")?.let { getInt("height") }, getBoolean("storage_allowed"), getBoolean("manual_lock"))
+        val type = getString("entity_type")
+        val entityId = getString("entity_id")
+        val provider = getString("provider")
+        val artworkType = getString("artwork_type")
+        val generated = provider.equals("LATENTJAM_FALLBACK", ignoreCase = true)
+        val revision = getLong("revision").coerceAtLeast(1)
+        val paletteId = getString("palette_id") ?: ArtworkPalettes.forEntity(type, entityId).id
+        val palette = ArtworkPalettes.get(paletteId)
+        val title = getString("fallback_title")
+        val templateId = getString("template_id")
+        val fallback = if (generated && !title.isNullOrBlank() && palette != null) ArtworkFallbackDto(
+            title = title,
+            subtitle = getString("fallback_subtitle"),
+            templateId = templateId ?: if (type == "ARTIST") "artist-monogram-v4" else "release-cover-v4",
+            paletteId = palette.id,
+            palette = palette,
+            monogram = if (type == "ARTIST") ArtworkPalettes.initials(title) else null,
+        ) else null
+        return ArtworkDto(
+            id = id.toString(), url = "/api/artwork/$id?rev=$revision", type = artworkType, provider = provider,
+            sourceUrl = getString("source_url"), creator = getString("creator"), attribution = getString("attribution"),
+            license = getString("license"), licenseUrl = getString("license_url"), mimeType = getString("mime_type"),
+            width = getObject("width")?.let { getInt("width") }, height = getObject("height")?.let { getInt("height") },
+            storageAllowed = getBoolean("storage_allowed"), selectedManually = getBoolean("manual_lock"),
+            entityType = type, entityId = entityId,
+            representationType = artworkRepresentation(type, artworkType, generated, inherited = false),
+            state = if (generated) "GENERATED" else "REAL", generated = generated,
+            sourceEntityType = type, sourceEntityId = entityId, paletteId = paletteId, palette = palette,
+            templateId = templateId, artworkRevision = revision, fallback = fallback,
+        )
     }
 
-    private fun localArtwork(trackId: String): ArtworkDto = ArtworkDto("local:$trackId", "/api/tracks/$trackId/cover", "COVER", "LOCAL", storageAllowed = true, mimeType = "image/jpeg")
+    private fun localArtwork(trackId: String): ArtworkDto {
+        val palette = ArtworkPalettes.forEntity("TRACK", trackId)
+        return ArtworkDto(
+            id = "local:$trackId", url = "/api/tracks/$trackId/cover", type = "COVER", provider = "LOCAL",
+            storageAllowed = true, mimeType = "image/jpeg", entityType = "TRACK", entityId = trackId,
+            representationType = "TRACK_COVER", state = "REAL", sourceEntityType = "TRACK", sourceEntityId = trackId,
+            paletteId = palette.id, palette = palette,
+        )
+    }
 
-    private fun artworkForTrack(connection: Connection, trackId: String): ArtworkDto? =
-        artwork(connection, "TRACK", trackId, "PHOTO") ?: artwork(connection, "TRACK", trackId, "COVER")
+    private fun artworkRepresentation(entityType: String?, artworkType: String?, generated: Boolean, inherited: Boolean): String = when {
+        generated && entityType == "ARTIST" -> "GENERATED_ARTIST"
+        generated -> "GENERATED_ALBUM"
+        inherited -> "INHERITED_ARTWORK"
+        entityType == "ARTIST" && artworkType == "PHOTO" -> "ARTIST_PHOTO"
+        entityType == "ALBUM" -> "ALBUM_COVER"
+        else -> "TRACK_COVER"
+    }
 
     private fun albumCredits(connection: Connection, albumId: UUID): List<ArtistCreditDto> = connection.prepareStatement("""SELECT a.id, a.name FROM metadata_album_tracks at JOIN tracks t ON t.id=at.track_id AND t.available JOIN metadata_track_artists ta ON ta.track_id=at.track_id AND ta.role='ARTIST'
         JOIN metadata_artists a ON a.id=ta.artist_id WHERE at.album_id=? GROUP BY a.id,a.name ORDER BY min(ta.position),lower(a.name) LIMIT 50""").use {
@@ -1231,6 +1897,10 @@ internal data class ArtworkRecord(
     val storageAllowed: Boolean = false,
     val primary: Boolean = false,
     val expiresAt: Instant? = null,
+    val paletteId: String? = null,
+    val fallbackTitle: String? = null,
+    val fallbackSubtitle: String? = null,
+    val templateId: String? = null,
 )
 
 internal data class SourceRecord(

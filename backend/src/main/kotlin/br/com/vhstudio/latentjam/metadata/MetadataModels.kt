@@ -197,6 +197,65 @@ internal data class ArtworkDto(
     val height: Int? = null,
     val storageAllowed: Boolean,
     val selectedManually: Boolean = false,
+    /** Entity whose display slot this resolution belongs to. */
+    val entityType: String? = null,
+    val entityId: String? = null,
+    val representationType: String? = null,
+    val state: String = "REAL",
+    val inherited: Boolean = false,
+    val generated: Boolean = false,
+    val sourceEntityType: String? = null,
+    val sourceEntityId: String? = null,
+    val paletteId: String? = null,
+    val palette: ArtworkPaletteDto? = null,
+    val templateId: String? = null,
+    val artworkRevision: Long = 1,
+    val fallback: ArtworkFallbackDto? = null,
+    val alternatives: List<ArtworkCandidateDto> = emptyList(),
+)
+
+@Serializable
+internal data class ArtworkPaletteDto(
+    val id: String,
+    val primaryColor: String,
+    val secondaryColor: String,
+    val accentColor: String,
+    val textColor: String = "#FFFFFF",
+    val shapeColor: String = "#FFFFFF",
+    val shapeSecondaryColor: String = "#101014",
+    val shapeOpacity: Double = 0.14,
+    val secondaryShapeOpacity: Double = 0.20,
+)
+
+@Serializable
+internal data class ArtworkFallbackDto(
+    val title: String,
+    val subtitle: String? = null,
+    val templateId: String,
+    val paletteId: String,
+    val palette: ArtworkPaletteDto,
+    val monogram: String? = null,
+)
+
+@Serializable
+internal data class ArtworkCandidateDto(
+    val id: String,
+    val url: String,
+    val type: String,
+    val provider: String,
+    val state: String,
+    val representationType: String,
+    val sourceEntityType: String,
+    val sourceEntityId: String,
+    val inherited: Boolean,
+    val generated: Boolean,
+    val attribution: String? = null,
+    val license: String? = null,
+    val licenseUrl: String? = null,
+    val paletteId: String? = null,
+    val palette: ArtworkPaletteDto? = null,
+    val artworkRevision: Long = 1,
+    val fallback: ArtworkFallbackDto? = null,
 )
 
 internal data class ArtworkFallbackTarget(
