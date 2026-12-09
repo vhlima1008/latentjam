@@ -1,5 +1,64 @@
 export type Role = "OWNER" | "MEMBER";
 
+export type ArtworkServerState = "REAL" | "INHERITED" | "GENERATED";
+export type ArtworkVisualState = "REAL" | "HERDADO" | "GENERATED";
+export type ArtworkRuntimeState = ArtworkVisualState | "LOADING";
+
+export interface ArtworkPalette {
+  id: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  textColor: string;
+  shapeColor: string;
+  shapeSecondaryColor: string;
+  shapeOpacity: number;
+  secondaryShapeOpacity: number;
+}
+
+export interface ArtworkCandidate {
+  id?: string | null;
+  state?: ArtworkServerState | ArtworkVisualState;
+  url?: string | null;
+  provider?: string | null;
+  type?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
+  sourceEntityType?: string | null;
+  sourceEntityId?: string | null;
+  representationType?: string | null;
+  inherited?: boolean;
+  generated?: boolean;
+  sourceUrl?: string | null;
+  creator?: string | null;
+  attribution?: string | null;
+  license?: string | null;
+  licenseUrl?: string | null;
+  mimeType?: string | null;
+  width?: number | null;
+  height?: number | null;
+  storageAllowed?: boolean;
+  selectedManually?: boolean;
+  paletteId?: string | null;
+  palette?: ArtworkPalette | null;
+  templateId?: string | null;
+  artworkRevision?: number | null;
+  fallback?: ArtworkFallback | null;
+}
+
+export interface ArtworkDescriptor extends ArtworkCandidate {
+  alternatives?: ArtworkCandidate[];
+}
+
+export interface ArtworkFallback {
+  title: string;
+  subtitle: string | null;
+  templateId: string;
+  paletteId: string;
+  palette: ArtworkPalette;
+  monogram?: string | null;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -21,11 +80,12 @@ export interface Track {
   durationMs: number | null;
   mimeType: string;
   coverUrl: string | null;
+  artwork?: ArtworkDescriptor | null;
   audioUrl: string;
   favorite: boolean;
 }
 
-export interface MetadataArtwork {
+export interface MetadataArtwork extends ArtworkDescriptor {
   id: string;
   url: string;
   type: string;
@@ -80,6 +140,7 @@ export interface Artist {
   trackCount: number;
   coverTrackId: string | null;
   artworkUrl?: string | null;
+  artwork?: ArtworkDescriptor | null;
 }
 
 export interface Album {
@@ -90,6 +151,7 @@ export interface Album {
   trackCount: number;
   coverTrackId: string | null;
   artworkUrl?: string | null;
+  artwork?: ArtworkDescriptor | null;
 }
 
 export interface Playlist {
@@ -131,6 +193,7 @@ export interface HomeFeedItem {
   title: string;
   description: string | null;
   artworkUrl: string | null;
+  artwork?: ArtworkDescriptor | null;
   track: Track | null;
   trackIds: string[];
   mixId: string | null;
@@ -167,6 +230,7 @@ export interface RecommendationMix {
   title: string;
   description: string | null;
   artworkUrl: string | null;
+  artwork?: ArtworkDescriptor | null;
   trackCount: number;
   durationMs: number | null;
   artistNames: string[];

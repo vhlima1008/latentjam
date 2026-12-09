@@ -187,12 +187,27 @@ img { display: block; max-width: 100%; }
 
 /* Artwork and track lists */
 .artwork { width: var(--artwork-size, 56px); height: var(--artwork-size, 56px); display: grid; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: var(--radius-sm); background: var(--secondary); }
-.artwork-artist { position: relative; isolation: isolate; border-radius: 50%; }
-.artwork-artist::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; pointer-events: none; background: radial-gradient(circle at 79% 15%, rgb(255 255 255 / 18%) 0 29%, transparent 29.5%), radial-gradient(circle at 13% 101%, rgb(28 20 74 / 44%) 0 37%, transparent 37.5%), linear-gradient(145deg, rgb(59 49 155 / 24%), rgb(111 42 143 / 34%)), linear-gradient(180deg, transparent 45%, rgb(18 13 42 / 32%)); }
-.artwork img { width: 100%; height: 100%; object-fit: cover; }
-.artwork-fallback { width: 100%; height: 100%; display: grid; place-items: center; background: var(--secondary); color: var(--muted-foreground); }
-.artwork-artist .artwork-fallback { background: var(--accent); color: var(--accent-foreground); }
+.artwork-artist { border-radius: 50%; }
+.artwork-media { position: relative; width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; background: var(--surface-elevated); }
+.artwork-media[data-artwork-state="GENERATED"][data-palette-id="ONE_UI"] { --artwork-palette-primary: var(--surface-elevated); --artwork-palette-secondary: var(--surface); --artwork-palette-accent: var(--primary); --artwork-palette-foreground: var(--foreground); --artwork-palette-shape: var(--primary); --artwork-palette-shape-secondary: var(--foreground); }
+.artwork-media img { position: relative; z-index: 0; width: 100%; height: 100%; object-fit: cover; }
+.artwork-media[data-artwork-state="LOADING"] img { opacity: 0; }
+.artwork-loading-indicator { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; color: var(--muted-foreground); }
+.artwork-loading { background: var(--surface-elevated); color: var(--muted-foreground); }
+.artwork-fallback-media { background: linear-gradient(145deg, var(--artwork-palette-primary, var(--surface-elevated)), var(--artwork-palette-secondary, var(--primary))); color: var(--artwork-palette-foreground, var(--foreground)); }
+.artwork-fallback-media::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(0deg, rgb(0 0 0 / 58%), transparent 58%); }
+@supports (background: color-mix(in srgb, white 20%, transparent)) {
+  .artwork-fallback-media::after { background: linear-gradient(0deg, rgb(0 0 0 / 58%), transparent 58%), radial-gradient(circle at 79% 15%, color-mix(in srgb, var(--artwork-palette-shape, var(--foreground)) var(--artwork-palette-shape-opacity, 14%), transparent) 0 29%, transparent 29.5%), radial-gradient(circle at 13% 101%, color-mix(in srgb, var(--artwork-palette-shape-secondary, var(--primary)) var(--artwork-palette-secondary-opacity, 20%), transparent) 0 37%, transparent 37.5%); }
+}
+.artwork-fallback { position: relative; z-index: 2; width: 100%; height: 100%; display: grid; place-items: center; background: var(--secondary); color: var(--muted-foreground); }
+.artwork-fallback-media .artwork-fallback { background: transparent; color: inherit; }
+.artwork-generated-copy { position: absolute; right: 7px; bottom: 6px; left: 7px; z-index: 2; display: flex; flex-direction: column; gap: 2px; color: var(--artwork-palette-foreground, var(--primary-foreground)); text-shadow: 0 1px 4px rgb(0 0 0 / 55%); }
+.artwork-generated-copy strong, .artwork-generated-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artwork-generated-copy strong { font-size: clamp(8px, 1.4vw, 12px); font-weight: 650; }
+.artwork-generated-copy small { font-size: clamp(7px, 1.2vw, 10px); opacity: .82; }
 .artwork-initials { font-size: clamp(12px, 2vw, 28px); font-weight: 600; letter-spacing: -.04em; }
+.artwork-artist .artwork-initials { min-width: 1.8em; height: 1.8em; display: grid; place-items: center; padding: 0 .2em; border: 1px solid var(--artwork-contrast-border); border-radius: var(--radius-pill); background: var(--artwork-contrast-background); color: var(--artwork-contrast-foreground); }
+.artwork-generated-monogram { position: absolute; top: 50%; left: 50%; z-index: 2; transform: translate(-50%, -50%); }
 .track-list { display: flex; flex-direction: column; gap: 2px; }
 .track-row { min-height: 70px; display: grid; grid-template-columns: 52px minmax(0, 1fr) 72px minmax(72px, .42fr) 76px 42px; align-items: center; gap: 12px; padding: 7px 10px; border-radius: var(--radius-md); transition: background-color .12s ease; }
 .track-row:hover, .track-row.is-playing { background: var(--surface-hover); }

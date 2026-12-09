@@ -136,6 +136,7 @@ function artistSummaries(metadata: MetadataArtistSummary[]): Artist[] {
       trackCount: artist.localTrackCount,
       coverTrackId: null,
       artworkUrl: artist.artwork?.url ?? null,
+      artwork: artist.artwork,
     };
   });
 }
@@ -159,6 +160,7 @@ function albumSummaries(metadata: MetadataAlbumSummary[], local: Album[]): Album
       trackCount: album.localTrackCount,
       coverTrackId: fallback?.coverTrackId ?? null,
       artworkUrl: album.artwork?.url ?? null,
+      artwork: album.artwork,
     };
   });
 }
@@ -992,7 +994,7 @@ function AuthenticatedApp({ user, onUserChange }: { user: User; onUserChange: (u
   );
   else if (page === "mix") content = loading ? <LoadingRows /> : mixDetails ? <div className="mix-detail-layout">
     <section className="mix-detail-overview" aria-label="Detalhes da seleção">
-      <Artwork className="mix-detail-artwork" track={mixDetails.tracks[0]} src={mixDetails.artworkUrl} mode="playlist" alt={`Capa de ${cleanRecommendationText(mixDetails.title) || "mix"}`} size={260} />
+      <Artwork className="mix-detail-artwork" artwork={mixDetails.artwork} track={mixDetails.tracks[0]} src={mixDetails.artworkUrl} mode="playlist" alt={`Capa de ${cleanRecommendationText(mixDetails.title) || "mix"}`} size={260} />
       <div className="mix-detail-copy">
         <p className="section-kicker">{mixDetails.personalized ? "FEITO PARA VOCÊ" : "DO SEU ACERVO"}</p>
         {(cleanRecommendationText(mixDetails.description) || cleanRecommendationText(mixDetails.context)) && <p>{cleanRecommendationText(mixDetails.description) || cleanRecommendationText(mixDetails.context)}</p>}

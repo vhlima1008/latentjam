@@ -1,4 +1,4 @@
-import type { RecommendationFeedback, Track } from "../../api";
+import type { ArtworkDescriptor, RecommendationFeedback, Track } from "../../api";
 import { Artwork } from "./artwork";
 import { ArrowRightIcon } from "../ui/arrow-right";
 import { HeartIcon } from "../ui/heart";
@@ -31,6 +31,7 @@ export function TrackRow({
   onRecommendationFeedback,
   onEnqueue,
   onAddToPlaylist,
+  artwork,
   compact = false,
 }: {
   track: Track;
@@ -41,6 +42,7 @@ export function TrackRow({
   onRecommendationFeedback?: (feedback: RecommendationFeedback) => void;
   onEnqueue?: () => void;
   onAddToPlaylist?: () => void;
+  artwork?: ArtworkDescriptor | null;
   compact?: boolean;
 }) {
   const duration = track.durationMs ? formatTime(track.durationMs / 1000) : "—";
@@ -50,7 +52,7 @@ export function TrackRow({
       <Tooltip>
         <TooltipTrigger asChild>
           <button className="track-art-action" onClick={onPlay} aria-label={active ? "Reproduzir " + track.title : "Tocar " + track.title}>
-            <Artwork track={track} mode="track" alt="" size={52} />
+            <Artwork track={track} artwork={artwork} mode="track" alt="" size={52} />
             <span className="track-art-play" aria-hidden="true"><PlayIcon size={18} /></span>
           </button>
         </TooltipTrigger>

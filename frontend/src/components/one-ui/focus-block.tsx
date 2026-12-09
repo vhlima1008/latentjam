@@ -1,6 +1,7 @@
 import { PlayIcon } from "../ui/play";
 import { Button } from "../ui/button";
 import { Artwork } from "../music/artwork";
+import type { ArtworkDescriptor } from "../../api";
 
 export function FocusBlock({
   title,
@@ -13,7 +14,7 @@ export function FocusBlock({
 }: {
   title: string;
   description: string;
-  artwork?: { src?: string | null; label?: string };
+  artwork?: { src?: string | null; descriptor?: ArtworkDescriptor | null; label?: string };
   actionLabel: string;
   onAction: () => void;
   secondaryLabel?: string;
@@ -33,7 +34,7 @@ export function FocusBlock({
           {secondaryLabel && onSecondaryAction && <Button variant="ghost" onClick={onSecondaryAction}>{secondaryLabel}</Button>}
         </div>
       </div>
-      {artwork && <Artwork className="focus-block-artwork" src={artwork.src} alt={artwork.label ?? "Capa da faixa selecionada"} size={176} />}
+      {artwork && <Artwork className="focus-block-artwork" artwork={artwork.descriptor} src={artwork.src} alt={artwork.label ?? "Capa da faixa selecionada"} size={176} />}
     </section>
   );
 }

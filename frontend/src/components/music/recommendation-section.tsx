@@ -58,7 +58,7 @@ export function RecommendationSection({
           const index = track ? playableTracks.indexOf(track) : -1;
           if (!track || !item.available) return (
             <div className="track-row unavailable-row" role="listitem" key={item.id} aria-label={`${item.title}, indisponível`}>
-              <Artwork track={track} src={item.artworkUrl} mode="track" alt="Capa indisponível" size={52} />
+              <Artwork track={track} artwork={item.artwork} src={item.artworkUrl} mode="track" alt="Capa indisponível" size={52} />
               <span className="track-main-copy"><span className="track-title">{item.title}</span><span className="track-meta">{displayCopy(item.description) || "Faixa indisponível no acervo"}</span></span>
             </div>
           );
@@ -73,6 +73,7 @@ export function RecommendationSection({
             onRecommendationFeedback={(feedback) => onFeedback(track.id, feedback)}
             onEnqueue={() => onEnqueue(track)}
             onAddToPlaylist={() => onAddToPlaylist(track)}
+            artwork={item.artwork}
           />;
         })}
       </div>}
@@ -80,7 +81,7 @@ export function RecommendationSection({
         {collectionItems.map((item) => {
           if (item.type === "MIX") return <MixCard key={item.id} item={{ ...item, title: displayCopy(item.title), description: displayCopy(item.description) || null }} onOpen={onOpenMix} />;
           if (item.type === "ARTIST") {
-            const artist: Artist = { name: displayCopy(item.artistName || item.title), trackCount: item.trackCount ?? 0, coverTrackId: null, artworkUrl: item.artworkUrl };
+            const artist: Artist = { name: displayCopy(item.artistName || item.title), trackCount: item.trackCount ?? 0, coverTrackId: null, artworkUrl: item.artwork?.url ?? item.artworkUrl, artwork: item.artwork };
             return <ArtistCard key={item.id} artist={artist} onOpen={() => onOpenArtist(artist)} />;
           }
           const album: Album = {
@@ -89,7 +90,8 @@ export function RecommendationSection({
             year: null,
             trackCount: item.trackCount ?? 0,
             coverTrackId: null,
-            artworkUrl: item.artworkUrl,
+            artworkUrl: item.artwork?.url ?? item.artworkUrl,
+            artwork: item.artwork,
           };
           return <AlbumCard key={item.id} album={album} onOpen={() => onOpenAlbum(album)} />;
         })}

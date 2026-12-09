@@ -22,7 +22,7 @@ export function MixCard({ item, onOpen }: { item: HomeFeedItem; onOpen: (mixId: 
       disabled={!item.available || !mixId}
       onClick={() => onOpen(mixId)}
     >
-      <Artwork mode="playlist" src={item.artworkUrl} alt={`Capa do mix ${item.title}`} size={240} />
+      <Artwork mode="playlist" artwork={item.artwork} src={item.artworkUrl} alt={`Capa do mix ${item.title}`} size={240} />
       <span className="collection-card-copy">
         <strong>{item.title}</strong>
         {item.description && <span>{item.description}</span>}
